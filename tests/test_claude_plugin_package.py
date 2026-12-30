@@ -92,6 +92,8 @@ class ClaudePluginPackageTests(unittest.TestCase):
         files = {item["path"]: item for item in claude["files"]}
 
         self.assertIn(".claude-plugin/plugin.json", files)
+        self.assertEqual(files["LICENSE"]["source"], "LICENSE")
+        self.assertNotIn("skills/roadmap-delivery-skill/LICENSE", files)
         self.assertIn("skills/roadmap-delivery-skill/SKILL.md", files)
         self.assertIn("agents/reviewer.md", files)
         self.assertIn("hooks/hooks.json", files)

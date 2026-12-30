@@ -50,6 +50,14 @@ request; duplicate outcomes cannot allocate retries. After an interruption,
 reconcile the original tool result instead of executing the stored request again.
 The persisted attempt limit also covers abandoned reservations.
 
+Only a supported adapter's fresh, machine-readable scheduler observation can
+provide `evidence_kind: confirmed_by_host`, `scheduler_authoritative: true`,
+source, revision and full configuration for a PAUSED receipt. An operator's UI
+report is `attested_by_operator`, not a host observation. Record it separately
+with actor, time, runner and evidence. Never combine it with local settings, a
+file hash or an acknowledgement to manufacture a receipt. Do not relabel old
+snapshots. Keep the hard stop and reconcile readback without replaying the update.
+
 A damaged local alert must not prevent an authorized safety pause. Repair the
 owned alert or record its specific failure, retaining completed-pending-pause
 until alert evidence is available. Final reviews need one unambiguous actual
@@ -64,6 +72,11 @@ the pause action explicit.
 Do not set `all_phases_complete: true` or a completed-pending-pause status
 until the final deep-review prompt/artifact exists or the human waiver is
 recorded in state and log.
+
+Before changing the lifecycle filename to `delivered_`, persist final evidence,
+the alert and the terminal disposition (including a specific pending reason when
+readback is unavailable). Reconcile current pointers together and append a
+timestamped rename record. A delivered filename is not a scheduler receipt.
 
 ## Final Verification
 

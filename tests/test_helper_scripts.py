@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from roadmap_delivery.approval import default_approval_policy
 
@@ -370,12 +371,25 @@ class DeliveryFixture:
     def env(self):
         env = os.environ.copy()
         env["HOME"] = str(self.home)
+        env["CODEX_HOME"] = str(self.home / ".codex")
+        env.pop("AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR", None)
         env["PYTHONPYCACHEPREFIX"] = str(self.tmpdir / "pycache")
         return env
 
 
 class HelperScriptTests(unittest.TestCase):
     maxDiff = None
+
+    def test_fixture_uses_its_own_runner_despite_inherited_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = DeliveryFixture(tmp, write_model_policy=True)
+            other = Path(tmp) / "other-runners"
+            other.mkdir()
+            with patch.dict(os.environ, {"AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR": str(other)}):
+                report = self.run_validate(fixture)
+                self.assertNotIn("missing_automation_config", {w["code"] for w in report["warnings"]})
+                self.assertEqual(os.environ["AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR"], str(other))
+                self.assertEqual(list(other.iterdir()), [])
 
     def run_json(self, script, fixture, *extra_args, allowed_returncodes=(0,)):
         proc = subprocess.run(

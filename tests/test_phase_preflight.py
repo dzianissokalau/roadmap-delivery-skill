@@ -24,7 +24,7 @@ class PhasePreflightTests(unittest.TestCase):
                 str(REPO_ROOT),
                 "--adapter",
                 "codex",
-                "--write",
+                "--check",
                 "--json",
             ],
             cwd=REPO_ROOT,

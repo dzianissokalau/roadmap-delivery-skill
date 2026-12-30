@@ -1,21 +1,38 @@
 # Contributor Workflow
 
-Use this workflow when changing the framework, generated Codex package, docs,
-or roadmap automation artifacts.
+## Small fixes
 
-## Before Editing
+Start with [CONTRIBUTING.md](../CONTRIBUTING.md) in a Git checkout. A quick
+documentation change needs no delivery state, roadmap branch or operator
+review record. Use Python 3.12 and run the smallest relevant test first.
 
-1. Read the active roadmap phase and owned file list.
-2. Read `automation/<roadmap-slug>/delivery_state.json`,
-   `delivery_log.md`, `review_fix_state.json`, latest reviews, and
-   `phase_model_policy.json` when present.
-3. Read back the saved automation config when the run is automation-backed.
-4. Check `git branch --show-current` and `git status --short --branch`.
-5. Run artifact validation when state, branch, or review evidence might
-   disagree.
+| Change | Focused check |
+|---|---|
+| README, issue guidance or CI | `python3.12 -m unittest tests.test_quality_gates -v` |
+| Schema | `python3.12 -m unittest tests.test_schema_validation -v` |
+| Consumer validation | `python3.12 -m unittest tests.test_github_action -v` |
+| Packaging or installation | `python3.12 -m unittest tests.test_release_builder tests.test_portable_install -v` |
 
-Stop instead of guessing when the roadmap, state, log, review, branch,
-worktree, or automation config disagree.
+## Generated files
+
+Edit the canonical files in `core/`, `src/roadmap_delivery/`, `schemas/` or
+`adapters/`. For changed package inputs, regenerate both adapters and review
+the output paths and hashes. Use only intentional changes from the builder's
+`reports[].files` filtered to `SNAPSHOT_KEYS` in `tests/test_adapter_parity.py`
+to update the corresponding `tests/snapshots/<adapter>/package_snapshot.json`
+files. Keep the wrapper fields intact. Never edit bundled code by hand.
+
+```bash
+python3.12 scripts/build_adapters.py --write --json
+python3.12 scripts/build_adapters.py --check --json
+python3.12 scripts/build_codex_package.py --check --json
+python3.12 -m unittest tests.test_adapter_parity tests.test_claude_plugin_package -v
+git diff --check
+git status --short
+```
+
+For a release check, new source inputs must be tracked in the candidate
+index. Review each path individually. Exclude personal data and build output.
 
 ## Public Entry Points
 
@@ -55,7 +72,25 @@ Avoid starter tasks that require credentials, repository settings, publication,
 installed-skill synchronization, private automation logs, or destructive git
 operations.
 
-## During Implementation
+## Roadmap operators only
+
+The remaining steps apply when assigned a specific delivery phase.
+
+### Before Editing
+
+1. Read the active roadmap phase and owned file list.
+2. Read `automation/<roadmap-slug>/delivery_state.json`,
+   `delivery_log.md`, `review_fix_state.json`, latest reviews, and
+   `phase_model_policy.json` when present.
+3. Read back the saved automation config when the run is automation-backed.
+4. Check `git branch --show-current` and `git status --short --branch`.
+5. Run artifact validation when state, branch, or review evidence might
+   disagree.
+
+Stop instead of guessing when the roadmap, state, log, review, branch,
+worktree, or automation config disagree.
+
+### During Implementation
 
 - Work on `codex/<roadmap-slug>-phase-<n>` for implementation phases.
 - Change only files owned by the current phase plus required bookkeeping.
@@ -66,7 +101,7 @@ operations.
 - Regenerate or check generated Codex package output with
   `scripts/build_codex_package.py --check`.
 
-## Verification
+### Verification
 
 Run every command named by the current phase. For broad framework changes, the
 usual local gate is:
@@ -82,7 +117,7 @@ git diff --check
 Add targeted tests when behavior changes. Do not claim delivery if verification
 only exercises pre-existing behavior.
 
-## Review And Bookkeeping
+### Review And Bookkeeping
 
 Write a review artifact under
 `automation/<roadmap-slug>/reviews/` with a verdict of `delivered`,

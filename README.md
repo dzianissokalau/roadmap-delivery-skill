@@ -5,14 +5,14 @@ roadmap-driven coding work. The repository now separates the canonical workflow
 core from host-specific packaging, with supported Codex and Claude packages plus
 a generic markdown pack for future adapter planning.
 
-The current `0.3.0` source version requires Python 3.12 (`>=3.12,<3.13`) and a
+The `0.3.1` local candidate requires Python 3.12 (`>=3.12,<3.13`) and a
 POSIX filesystem with cooperating directory locks. It bundles its runtime and
 schemas for use outside this checkout. Start with the extracted-package path
 in `docs/quickstart.md`, or install the committed package from GitHub below.
-See `docs/release-notes-0.3.0.md` for upgrade and verification limits. A source
+See `docs/release-notes-0.3.1.md` for upgrade and verification limits. A source
 installation does not imply a published release tag or registry package.
 
-GitHub repository: `git@github.com:dzianissokalau/roadmap-delivery-skill.git`
+[Repository](https://github.com/dzianissokalau/roadmap-delivery-skill) | [Make a small change](CONTRIBUTING.md) | [Report a security concern](SECURITY.md)
 
 [![CI](https://github.com/dzianissokalau/roadmap-delivery-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/dzianissokalau/roadmap-delivery-skill/actions/workflows/ci.yml)
 [![Release Check](https://github.com/dzianissokalau/roadmap-delivery-skill/actions/workflows/release-check.yml/badge.svg)](https://github.com/dzianissokalau/roadmap-delivery-skill/actions/workflows/release-check.yml)
@@ -25,7 +25,7 @@ Key docs:
 - Compatibility: `docs/compatibility.md`
 - Contributor workflow: `docs/contributor-workflow.md`
 - Evidence benchmark contract: `docs/evidence-benchmark.md`
-- GitHub Action contract: `docs/github-action.md`
+- [GitHub Action contract and examples](docs/github-action.md)
 - Host smoke check boundary: `docs/host-smoke-checks.md`
 - Codex install: `docs/installing-codex.md`
 - Claude install: `docs/installing-claude.md`
@@ -34,7 +34,7 @@ Key docs:
 - Onboarding wizard contract: `docs/onboarding-wizard.md`
 - Privacy and release sanitization: `docs/privacy-and-sanitization.md`
 - Release process: `docs/release-process.md`
-- Release notes: `docs/release-notes-0.3.0.md`
+- Release notes: `docs/release-notes-0.3.1.md`
 - Security policy: `SECURITY.md`
 - Trademark and licensing: `docs/trademark-and-licensing.md`
 - Who this is for: `docs/who-this-is-for.md`
@@ -139,33 +139,17 @@ python3 -m unittest tests.test_adapter_codex -v
 
 ### Developer Setup
 
-Run the framework from a checkout:
+For a quick edit, use Git and Python 3.12 from the checkout root.
 
 ```bash
-python3 -m roadmap_delivery.cli version
-
-python3 -m roadmap_delivery.cli inspect \
-  --repo-root "$PWD" \
-  --roadmap-slug framework-core-and-release-readiness \
-  --automation-id framework-core-and-release-readiness \
-  --json
-
-python3 -m roadmap_delivery.cli validate \
-  --repo-root "$PWD" \
-  --roadmap-slug framework-core-and-release-readiness \
-  --automation-id framework-core-and-release-readiness \
-  --strict \
-  --allow-warning worktree_dirty \
-  --json
+python3.12 -m roadmap_delivery.cli version
+python3.12 -m unittest tests.test_quality_gates -v
+git diff --check
 ```
 
-Install the local Python package when you want the `roadmap-delivery` console
-script during development:
-
-```bash
-python3 -m pip install -e .
-roadmap-delivery version
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the virtual environment, offline
+editable install and focused tests. No runner, paid account or private delivery
+history is needed. In the examples below, `python3` means Python 3.12.
 
 ## Architecture
 
@@ -204,7 +188,7 @@ Codex package.
 | Approval policy | Supported | `approval_policy.json` selects conservative, delegated, or custom operation permissions. Missing policy falls back to conservative behavior. |
 | Adaptive model policy | Supported | Run quality can retarget the next run within explicit policy caps and saved automation readback. |
 | Provider role config | Supported example | `config/providers.example.yaml` documents reusable role-to-model mappings; runner readback remains authoritative. |
-| Completion and stall self-pause | Default safety behavior | Generated policies pause completed automations and pause stalled automations after 2 no-progress runs by default, with opt-out policy flags and saved automation readback. |
+| Completion and stall self-pause | Default safety behavior | Bound runners request a pause at completion or two stalls by default. Verify the binding and live readback. See the hourly wizard limitations in the 0.3.1 notes. |
 | Adapter generation | Supported | `scripts/build_adapters.py --check` verifies committed Codex and Claude output. |
 | Release artifacts | Local only | Build and verify locally; publication requires explicit human approval. |
 | GitHub Action companion | Supported local action | `.github/actions/roadmap-delivery-validate` delegates to the CLI, adapter check, privacy scan, release check, and review-evidence inspection without requiring secrets. |
@@ -308,17 +292,17 @@ and version commands:
 python3 -m roadmap_delivery.cli version
 
 python3 -m roadmap_delivery.cli inspect \
-  --repo-root "$PWD" \
-  --roadmap-slug framework-core-and-release-readiness \
-  --automation-id framework-core-and-release-readiness \
+  --repo-root examples/demo-roadmap \
+  --roadmap-slug demo-roadmap \
+  --automation-id demo-roadmap-delivery \
   --json
 
 python3 -m roadmap_delivery.cli validate \
-  --repo-root "$PWD" \
-  --roadmap-slug framework-core-and-release-readiness \
-  --automation-id framework-core-and-release-readiness \
+  --repo-root examples/demo-roadmap \
+  --roadmap-slug demo-roadmap \
+  --automation-id demo-roadmap-delivery \
   --strict \
-  --allow-warning worktree_dirty \
+  --allow-warning missing_automation_config,current_branch_name_mismatch,worktree_dirty \
   --json
 
 python3 -m roadmap_delivery.cli scaffold \
@@ -377,9 +361,9 @@ validator runs only when `CODEX_QUICK_VALIDATE` points at an available
 `quick_validate.py` script, so CI does not require private Codex directories or
 credentials.
 
-The local GitHub Action companion is documented in `docs/github-action.md` and
-is wired into CI and release-check workflows. Its default contract is offline
-validation that delegates to the existing CLI and helper scripts. Optional
+The [local Action README](.github/actions/roadmap-delivery-validate/README.md)
+lists current inputs and defaults. CI validates the demo and runs framework
+checks separately. Remote cross-repository qualification is pending E1. Optional
 live Codex or Claude smoke checks are documented separately in
 `docs/host-smoke-checks.md` and exposed through a dispatch-only workflow; they
 must be explicitly enabled and must report missing prerequisites as skipped,
@@ -408,9 +392,9 @@ python3 -m unittest tests.test_smoke_demo -v
 python3 scripts/check_release_privacy.py --repo-root .
 
 python3 -m roadmap_delivery.cli validate \
-  --repo-root "$PWD" \
-  --roadmap-slug framework-core-and-release-readiness \
-  --automation-id framework-core-and-release-readiness \
+  --repo-root examples/demo-roadmap \
+  --roadmap-slug demo-roadmap \
+  --automation-id demo-roadmap-delivery \
   --strict \
   --allow-warning missing_automation_config \
   --allow-warning current_branch_name_mismatch \
@@ -451,20 +435,20 @@ Local equivalent for the release-check artifact build:
 ```bash
 python3 scripts/build_release.py --check
 python3 scripts/build_release.py --output-dir dist --json
-(cd dist && shasum -a 256 -c roadmap-delivery-0.3.0-checksums.sha256)
+(cd dist && shasum -a 256 -c roadmap-delivery-0.3.1-checksums.sha256)
 python3 scripts/check_release_privacy.py --repo-root . \
-  --bundle dist/roadmap-delivery-0.3.0-source.tar.gz \
-  --bundle dist/roadmap-delivery-codex-skill-0.3.0.tar.gz \
-  --bundle dist/roadmap-delivery-claude-plugin-0.3.0.tar.gz \
-  --bundle dist/roadmap-delivery-schemas-0.3.0.tar.gz \
-  --bundle dist/roadmap-delivery-cli-0.3.0.tar.gz \
-  --bundle dist/roadmap-delivery-generic-markdown-pack-0.3.0.tar.gz
+  --bundle dist/roadmap-delivery-0.3.1-source.tar.gz \
+  --bundle dist/roadmap-delivery-codex-skill-0.3.1.tar.gz \
+  --bundle dist/roadmap-delivery-claude-plugin-0.3.1.tar.gz \
+  --bundle dist/roadmap-delivery-schemas-0.3.1.tar.gz \
+  --bundle dist/roadmap-delivery-cli-0.3.1.tar.gz \
+  --bundle dist/roadmap-delivery-generic-markdown-pack-0.3.1.tar.gz
 ```
 
 Release links:
 
 - Changelog: `CHANGELOG.md`
-- Release notes: `docs/release-notes-0.3.0.md`
+- Release notes: `docs/release-notes-0.3.1.md`
 - Release check workflow:
   `https://github.com/dzianissokalau/roadmap-delivery-skill/actions/workflows/release-check.yml`
 
@@ -476,10 +460,9 @@ formulae, or other external artifacts without explicit approval.
 
 ## Contributor Workflow
 
-Use `docs/contributor-workflow.md` for the full workflow. The short form is:
-pick the current roadmap phase, verify the owned file list, keep changes
-phase-scoped, run required checks, write review evidence, and avoid publishing
-or syncing installed skills without explicit approval.
+Follow the [small-fix guide](CONTRIBUTING.md) for ordinary patches.
+The [contributor workflow](docs/contributor-workflow.md) covers generated
+files and separate instructions for operators delivering a roadmap.
 
 ## Migration Guide
 

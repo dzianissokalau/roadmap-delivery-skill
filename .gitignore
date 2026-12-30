@@ -2,3 +2,10 @@
 __pycache__/
 *.py[cod]
 
+# Local development and packaging
+/.venv/
+/build/
+/src/*.egg-info/
+/*.egg-info/
+/.pytest_cache/
+/host-smoke-reports/

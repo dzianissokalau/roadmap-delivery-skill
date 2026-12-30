@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "max_stalled_runs": 2,
+  "notification": {"mode": "alert_file", "fallback": "alert_file"},
+  "defaults": {"model": "gpt-5.5", "reasoning_effort": "xhigh"},
+  "phases": {}
+}

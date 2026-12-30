@@ -3,7 +3,7 @@
   "name": "roadmap-delivery",
   "displayName": "Roadmap Delivery Skill",
   "description": "Local file-backed roadmap delivery workflow package for Claude Code compatibility.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": {
     "name": "Roadmap Delivery"
   },

@@ -8,6 +8,8 @@ activation, repository secrets, and installed package synchronization remain
 separate human-approved actions.
 Blocked by: None.
 
+[Public delivery summary](../automation/host-validation-and-github-action-companion/publication_review.md)
+
 ## Purpose
 
 This roadmap turns the review recommendations about optional live host smoke

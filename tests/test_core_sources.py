@@ -5,7 +5,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CORE_ROOT = REPO_ROOT / "core"
 SKILL_REFERENCES = REPO_ROOT / "skill" / "roadmap-delivery-skill" / "references"
-AUTOMATION_TEMPLATE = REPO_ROOT / "automation" / "codex_phase_gated_delivery_automation_template.md"
+AUTOMATION_TEMPLATE = REPO_ROOT / "tests/fixtures/public_readiness/automation_template.md"
 
 ADAPTER_ONLY_REFERENCES = {}
 
@@ -46,6 +46,17 @@ HOST_SPECIFIC_MARKERS = (
 
 
 class CoreSourceTests(unittest.TestCase):
+    def test_references_exclude_domain_leaks_and_sandbox_bypass(self):
+        name = "network-blocker-remediation.md"
+        text = (CORE_ROOT / "references" / name).read_text()
+        self.assertEqual(text, (REPO_ROOT / "adapters/codex/templates/references" / name).read_text())
+        self.assertIn("Never bypass", text)
+        self.assertIn("approved fixtures", text)
+        self.assertIn("refresh preflight", text)
+        for phrase in ("curl", "HEAD probe", "direct public", "raw bodies", "refetch queue", "anti-bot",
+                       "redirected homepages", "alternate network surfaces", "scraping"):
+            self.assertNotIn(phrase, text)
+
     def test_every_skill_reference_has_core_source_or_adapter_reason(self):
         skill_reference_names = {path.name for path in SKILL_REFERENCES.glob("*.md")}
         core_reference_names = {path.name for path in (CORE_ROOT / "references").glob("*.md")}
@@ -77,6 +88,8 @@ class CoreSourceTests(unittest.TestCase):
         self.assertIn("core/references/", text)
         self.assertIn("core/templates/", text)
         self.assertIn("core/prompts/", text)
+        for reference in text.split("](")[1:]:
+            self.assertTrue((REPO_ROOT / reference.split(")", 1)[0]).is_file())
 
     def test_automation_prompt_handles_activation_before_generic_blocker(self):
         prompt = (CORE_ROOT / "templates" / "automation_prompt.md").read_text(encoding="utf-8")

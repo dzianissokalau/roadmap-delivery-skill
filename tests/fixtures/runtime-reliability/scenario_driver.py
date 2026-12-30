@@ -64,7 +64,7 @@ class FakeScheduler:
         assert runner_id == self.data["config"]["id"]
         self.data["reads"] += 1; self.persist()
         return automation.runner_snapshot(self.data["config"], source="offline scenario scheduler double",
-                                          revision=str(self.data["revision"]))
+                                          revision=str(self.data["revision"]), evidence_kind="confirmed_by_host")
 
     def apply(self, request):
         if request["request_id"] in self.data["applied"]:

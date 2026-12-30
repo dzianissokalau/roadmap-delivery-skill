@@ -153,10 +153,12 @@ def run_inspect(args: argparse.Namespace) -> int:
 
 
 def run_validate(args: argparse.Namespace) -> int:
-    _require_slug_or_automation(args.parser, args)
+    if not args.automation_dir and not args.roadmap_path:
+        _require_slug_or_automation(args.parser, args)
     repo_root = _repo_root(args.repo_root)
     metadata = load_json_object(Path(args.capabilities_file)) if args.capabilities_file else None
-    report = validate(repo_root, args.roadmap_slug, args.automation_id, host_capabilities=metadata)
+    report = validate(repo_root, args.roadmap_slug, args.automation_id, host_capabilities=metadata,
+                      roadmap_path=args.roadmap_path, automation_dir=args.automation_dir)
     attach_approval_policy_report(report, repo_root)
     report = _with_cli_fields(report, "validate")
     if args.json:
@@ -369,8 +371,11 @@ def run_benchmark(args: argparse.Namespace) -> int:
 def run_github_action(args: argparse.Namespace) -> int:
     repo_root = _repo_root(args.repo_root)
     report_format = str(args.report_format).strip().lower()
-    report_file = resolve_action_report_file(repo_root, args.report_file or "", report_format)
-    github_output = resolve_github_output_file(repo_root, args.github_output or "")
+    try:
+        report_file = resolve_action_report_file(repo_root, args.report_file or "", report_format)
+        github_output = resolve_github_output_file(repo_root, args.github_output or "")
+    except ValueError as exc:
+        args.parser.error(str(exc))
     report = build_github_action_report(
         repo_root=repo_root,
         roadmap_slug=args.roadmap_slug or "",
@@ -379,8 +384,8 @@ def run_github_action(args: argparse.Namespace) -> int:
         automation_dir=args.automation_dir or "",
         strict=bool(args.strict),
         allow_warning=args.allow_warning,
-        privacy_scan=bool(args.privacy_scan),
-        adapter_check=bool(args.adapter_check),
+        privacy_scan=args.privacy_scan,
+        adapter_check=args.adapter_check,
         release_check=bool(args.release_check),
         review_evidence=bool(args.review_evidence),
         report_file=report_file,
@@ -467,6 +472,11 @@ def add_state_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--automation-id", help="Codex automation id under ~/.codex/automations.")
 
 
+def add_validation_paths(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--roadmap-path", default="", help="Repository-local roadmap to validate.")
+    parser.add_argument("--automation-dir", default="", help="Repository-local directory containing delivery_state.json.")
+
+
 def add_strict_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strict", action="store_true", help="Return non-zero when warnings are present.")
     parser.add_argument(
@@ -535,6 +545,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate_parser = subparsers.add_parser("validate", help="Validate roadmap delivery artifacts.")
     add_common_flags(validate_parser)
     add_state_flags(validate_parser)
+    add_validation_paths(validate_parser)
     add_strict_flags(validate_parser)
     validate_parser.set_defaults(func=run_validate, parser=validate_parser)
 
@@ -576,8 +587,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_flags(action_parser)
     add_state_flags(action_parser)
     add_strict_flags(action_parser)
-    action_parser.add_argument("--roadmap-path", default="", help="Roadmap path retained as action report metadata.")
-    action_parser.add_argument("--automation-dir", default="", help="Automation directory retained as action report metadata.")
+    add_validation_paths(action_parser)
     action_parser.add_argument(
         "--report-format",
         default="text",
@@ -586,10 +596,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     action_parser.add_argument("--report-file", default="", help="Optional report output path.")
     action_parser.add_argument("--github-output", default="", help="Optional GitHub output file path.")
-    action_parser.add_argument("--privacy-scan", dest="privacy_scan", action="store_true", default=True)
-    action_parser.add_argument("--no-privacy-scan", dest="privacy_scan", action="store_false")
-    action_parser.add_argument("--adapter-check", dest="adapter_check", action="store_true", default=True)
-    action_parser.add_argument("--no-adapter-check", dest="adapter_check", action="store_false")
+    action_parser.add_argument("--privacy-scan", action=argparse.BooleanOptionalAction, default=None,
+                               help="Default to running only in the trusted framework checkout.")
+    action_parser.add_argument("--adapter-check", action=argparse.BooleanOptionalAction, default=None,
+                               help="Default to running only in the trusted framework checkout.")
     action_parser.add_argument("--release-check", dest="release_check", action="store_true", default=False)
     action_parser.add_argument("--no-release-check", dest="release_check", action="store_false")
     action_parser.add_argument("--review-evidence", dest="review_evidence", action="store_true", default=True)

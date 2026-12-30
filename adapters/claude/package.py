@@ -109,6 +109,7 @@ def adapter_metadata(repo_root: Path) -> AdapterMetadata:
         capability_file=CAPABILITY_FILE,
         output_committed=True,
         files=[
+            FileSpec(output="LICENSE", source="LICENSE", mode=0o644),
             FileSpec(output=".claude-plugin/plugin.json", template="plugin.json.template"),
             FileSpec(output="README.md", literal=README),
             FileSpec(

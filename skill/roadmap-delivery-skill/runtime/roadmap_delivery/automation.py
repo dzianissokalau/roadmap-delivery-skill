@@ -78,18 +78,25 @@ def config_revision(config: Dict[str, Any]) -> str:
 
 
 def runner_snapshot(config: Dict[str, Any], *, source: str, authoritative: bool = True,
-                    revision: Optional[str] = None) -> Dict[str, Any]:
-    return {"config": deepcopy(config), "revision": revision or config_revision(config),
-            "source": source, "scheduler_authoritative": authoritative}
+                    revision: Optional[str] = None, evidence_kind: Optional[str] = None) -> Dict[str, Any]:
+    """Never upgrade a locally computed config digest to a host pause receipt."""
+    if evidence_kind is None:
+        return {"config": deepcopy(config), "revision": revision or config_revision(config),
+                "source": source, "scheduler_authoritative": authoritative}
+    return {"config": deepcopy(config), "revision": revision, "source": source,
+            "evidence_kind": evidence_kind,
+            "scheduler_authoritative": authoritative and evidence_kind == "confirmed_by_host" and bool(revision)}
 
 
 def validate_runner_snapshot(snapshot: Dict[str, Any], expected: Dict[str, Any]) -> Dict[str, Any]:
     if (not isinstance(snapshot, dict) or not isinstance(snapshot.get("config"), dict)
             or snapshot.get("scheduler_authoritative") is not True
-            or not isinstance(snapshot.get("source"), str) or not snapshot["source"]
-            or not isinstance(snapshot.get("revision"), str) or not snapshot["revision"]):
+            or not isinstance(snapshot.get("source"), str) or not snapshot["source"].strip()
+            or not isinstance(snapshot.get("revision"), str) or not snapshot["revision"].strip()):
         raise RunnerError("unsupported", "Authoritative runner readback with a revision is required.")
     config = snapshot["config"]
+    if snapshot.get("evidence_kind") not in (None, "confirmed_by_host"):
+        raise RunnerError("unsupported", "Operator or local evidence is not scheduler proof.")
     if (not isinstance(expected, dict) or not expected.get("id")
             or config.get("id") != expected["id"]
             or any(config.get(key) != value for key, value in expected.items())):
@@ -99,12 +106,20 @@ def validate_runner_snapshot(snapshot: Dict[str, Any], expected: Dict[str, Any])
     return deepcopy(config)
 
 
+def _pause_readback(snapshot: Dict[str, Any], expected: Dict[str, Any]) -> Dict[str, Any]:
+    config = validate_runner_snapshot(snapshot, expected)
+    # Legacy ACTIVE snapshots can still request a safety pause, never prove it.
+    if config["status"] == "PAUSED" and snapshot.get("evidence_kind") != "confirmed_by_host":
+        raise RunnerError("unsupported", "Obtain fresh confirmed_by_host readback; do not relabel legacy or operator evidence.")
+    return config
+
+
 def _settings(config: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in config.items() if key not in TRANSPORT_FIELDS | {"status"}}
 
 
 def prepare_pause_request(snapshot: Dict[str, Any], expected: Dict[str, Any], request_id: str) -> Dict[str, Any]:
-    config = validate_runner_snapshot(snapshot, expected)
+    config = _pause_readback(snapshot, expected)
     if not isinstance(request_id, str) or not request_id:
         raise RunnerError("invalid_input", "A durable request id is required.")
     return {"schema_version": 1, "operation": "pause_status_only", "runner_id": config["id"],
@@ -132,7 +147,7 @@ def validate_pause_request(request: Dict[str, Any], runner_id: str, request_id: 
 
 def verify_pause_receipt(snapshot: Dict[str, Any], expected: Dict[str, Any], request: Dict[str, Any]) -> Dict[str, Any]:
     validate_pause_request(request, expected["id"])
-    config = validate_runner_snapshot(snapshot, expected)
+    config = _pause_readback(snapshot, expected)
     if config_revision(_settings(config)) != request["settings_sha256"]:
         raise RunnerError("settings_changed", "Runner settings changed across the status-only update; reconcile before continuing.")
     if config["status"] != "PAUSED":
@@ -140,7 +155,8 @@ def verify_pause_receipt(snapshot: Dict[str, Any], expected: Dict[str, Any], req
     return {"status": "paused", "paused": True, "readback_status": "PAUSED",
             "runner_id": config["id"], "request_id": request["request_id"],
             "observed_revision": snapshot["revision"], "source": snapshot["source"],
-            "scheduler_authoritative": True, "settings_sha256": request["settings_sha256"]}
+            "scheduler_authoritative": True, "evidence_kind": snapshot["evidence_kind"],
+            "settings_sha256": request["settings_sha256"]}
 
 
 class FileRunnerAdapter:
@@ -170,7 +186,7 @@ class FileRunnerAdapter:
             config = parse_toml(raw.decode("utf-8"))
         except (OSError, ValueError) as exc:
             raise RunnerError("read_failed", str(exc)) from exc
-        return runner_snapshot(config, source=self.host_contract,
+        return runner_snapshot(config, source=self.host_contract, evidence_kind="confirmed_by_host",
                                revision=hashlib.sha256(raw).hexdigest())
 
     def pause_status_only(self, request: Dict[str, Any]) -> None:
@@ -222,7 +238,7 @@ def pause_saved_automation(automation_id: Optional[str], *, root: Optional[Path]
         if expected.get("id") != automation_id:
             raise RunnerError("identity_mismatch", "Expected runner differs from selected automation id.")
         initial = backend.readback(automation_id)
-        config = validate_runner_snapshot(initial, expected)
+        config = _pause_readback(initial, expected)
         if expected_revision is not None and initial["revision"] != expected_revision:
             raise RunnerError("stale_revision", "Observed runner revision changed before pause.")
         result["previous_status"] = config["status"]
@@ -478,7 +494,7 @@ def resume_terminal_closeout(repo_root: Path, state_file: Path, *,
         config = {}
         if snapshot is not None and not disabled and not manual:
             try:
-                config = validate_runner_snapshot(snapshot, expected)
+                config = _pause_readback(snapshot, expected)
                 try:
                     json.dumps(snapshot)
                 except (TypeError, ValueError) as exc:
@@ -488,6 +504,9 @@ def resume_terminal_closeout(repo_root: Path, state_file: Path, *,
                 read_error = exc
         normalized_expected = {"id": runner_id}
         normalized_observed = {"id": config.get("id"), "status": config.get("status")}
+        if config:
+            for key in ("evidence_kind", "scheduler_authoritative", "revision", "source"):
+                normalized_observed[key] = snapshot.get(key)
         plan = decide_control(state, policy, evidence,
                               {"kind": "manual" if manual else "scheduled",
                                "expected": normalized_expected, "observed": normalized_observed,
@@ -556,7 +575,7 @@ def resume_terminal_closeout(repo_root: Path, state_file: Path, *,
                         hook("after_pause")
                         hook("before_receipt_readback")
                         snapshot = adapter.readback(runner_id)
-                        config = validate_runner_snapshot(snapshot, expected)
+                        config = _pause_readback(snapshot, expected)
                         try:
                             json.dumps(snapshot)
                         except (TypeError, ValueError) as exc:

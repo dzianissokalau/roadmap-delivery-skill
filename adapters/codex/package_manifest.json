@@ -2,94 +2,99 @@
   "schema_version": 1,
   "adapter": "codex",
   "output_dir": "skill/roadmap-delivery-skill",
-  "template_dir": "adapters/codex/templates",
+  "template_dir": ".",
   "files": [
     {
+      "output": "LICENSE",
+      "template": "LICENSE",
+      "mode": "0644"
+    },
+    {
       "output": "SKILL.md",
-      "template": "SKILL.md"
+      "template": "adapters/codex/templates/SKILL.md"
     },
     {
       "output": "agents/openai.yaml",
-      "template": "agents/openai.yaml"
+      "template": "adapters/codex/templates/agents/openai.yaml"
     },
     {
       "output": "references/finalization-and-promotion.md",
-      "template": "references/finalization-and-promotion.md",
+      "template": "adapters/codex/templates/references/finalization-and-promotion.md",
       "core_source": "core/references/finalization-and-promotion.md"
     },
     {
       "output": "references/model-policy-and-stall-control.md",
-      "template": "references/model-policy-and-stall-control.md",
+      "template": "adapters/codex/templates/references/model-policy-and-stall-control.md",
       "core_source": "core/references/model-policy-and-stall-control.md"
     },
     {
       "output": "references/network-blocker-remediation.md",
-      "template": "references/network-blocker-remediation.md",
+      "template": "adapters/codex/templates/references/network-blocker-remediation.md",
       "core_source": "core/references/network-blocker-remediation.md"
     },
     {
       "output": "references/phase-preflight.md",
-      "template": "references/phase-preflight.md",
+      "template": "adapters/codex/templates/references/phase-preflight.md",
       "core_source": "core/references/phase-preflight.md"
     },
     {
       "output": "references/phase-loop.md",
-      "template": "references/phase-loop.md",
+      "template": "adapters/codex/templates/references/phase-loop.md",
       "core_source": "core/references/phase-loop.md"
     },
     {
       "output": "references/review-and-fix.md",
-      "template": "references/review-and-fix.md",
+      "template": "adapters/codex/templates/references/review-and-fix.md",
       "core_source": "core/references/review-and-fix.md"
     },
     {
       "output": "references/setup-automation.md",
-      "template": "references/setup-automation.md",
+      "template": "adapters/codex/templates/references/setup-automation.md",
       "core_source": "core/references/setup-automation.md"
     },
     {
       "output": "references/state-log-and-branches.md",
-      "template": "references/state-log-and-branches.md",
+      "template": "adapters/codex/templates/references/state-log-and-branches.md",
       "core_source": "core/references/state-log-and-branches.md"
     },
     {
       "output": "references/troubleshooting.md",
-      "template": "references/troubleshooting.md",
+      "template": "adapters/codex/templates/references/troubleshooting.md",
       "core_source": "core/references/troubleshooting.md"
     },
     {
       "output": "scripts/compute_progress_signature.py",
-      "template": "scripts/compute_progress_signature.py",
+      "template": "adapters/codex/templates/scripts/compute_progress_signature.py",
       "mode": "0644"
     },
     {
       "output": "scripts/inspect_delivery_state.py",
-      "template": "scripts/inspect_delivery_state.py",
+      "template": "adapters/codex/templates/scripts/inspect_delivery_state.py",
       "mode": "0755"
     },
     {
       "output": "scripts/plan_automation_retarget.py",
-      "template": "scripts/plan_automation_retarget.py",
+      "template": "adapters/codex/templates/scripts/plan_automation_retarget.py",
       "mode": "0755"
     },
     {
       "output": "scripts/plan_phase_prerequisites.py",
-      "template": "scripts/plan_phase_prerequisites.py",
+      "template": "adapters/codex/templates/scripts/plan_phase_prerequisites.py",
       "mode": "0755"
     },
     {
       "output": "scripts/validate_delivery_artifacts.py",
-      "template": "scripts/validate_delivery_artifacts.py",
+      "template": "adapters/codex/templates/scripts/validate_delivery_artifacts.py",
       "mode": "0755"
     },
     {
       "output": "scripts/write_operator_alert.py",
-      "template": "scripts/write_operator_alert.py",
+      "template": "adapters/codex/templates/scripts/write_operator_alert.py",
       "mode": "0644"
     },
     {
       "output": "scripts/roadmap_delivery.py",
-      "template": "scripts/roadmap_delivery.py",
+      "template": "adapters/codex/templates/scripts/roadmap_delivery.py",
       "mode": "0755"
     }
   ]

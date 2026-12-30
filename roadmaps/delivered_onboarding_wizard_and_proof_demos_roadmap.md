@@ -8,6 +8,8 @@ Next action: Pause the saved automation or explicitly keep the completed-state
 hard-stop guard active.
 Blocked by: None.
 
+[Public delivery summary](../automation/onboarding-wizard-and-proof-demos/publication_review.md)
+
 ## Purpose
 
 This roadmap turns the review recommendations about first-use friction,

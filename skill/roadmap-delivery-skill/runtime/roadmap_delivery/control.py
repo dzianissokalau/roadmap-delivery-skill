@@ -271,6 +271,10 @@ def decide_control(
         if capabilities.get("readback") is not True:
             return finish(stage, "record_unsupported", "unsupported", "pause_capability_unavailable")
         if observed.get("status") == "PAUSED":
+            if (observed.get("evidence_kind") != "confirmed_by_host"
+                    or observed.get("scheduler_authoritative") is not True
+                    or not all(isinstance(observed.get(k), str) and observed[k].strip() for k in ("source", "revision"))):
+                return finish(stage, "record_pending", "pending", "pause_unconfirmed")
             if complete and final_gates:
                 plan["proposed_state_changes"]["status"] = "completed"
                 plan["completion_claim"] = True

@@ -34,7 +34,10 @@ Runner input separates `expected` identity (id, project_id, cwd and execution
 environment) from `observed` host readback (including status, model, reasoning
 and prompt_guards). `capabilities.readback` and `capabilities.status_update`
 must be explicitly true before their corresponding effects can be relied on.
-An already-PAUSED runner needs readback support only. File-based CLI inspection
+An already-PAUSED runner needs no update capability. For a confirmation plan,
+`observed` must include `evidence_kind: confirmed_by_host`,
+`scheduler_authoritative: true`, `source` and `revision` from the trusted host.
+A plan is not a persisted receipt. File-based CLI inspection
 does not infer host capability or successful scheduler pause from file text.
 The legacy TOML fallback can leave inline project identity unavailable; until
 Phase 3 fixes parsing, use an explicit observed runner snapshot to resolve that
@@ -239,6 +242,14 @@ edited TOML or attempted call alone cannot do so. Retry transient failures with
 a finite budget; unsupported, stale, denied and malformed outcomes need a concrete
 remaining action. Retrying the same effect uses the same key and reconciles an
 already applied effect; no duplicate alert/effect or phase restart after a crash.
+
+For terminal PAUSED readback a trusted adapter supplies the full `config`,
+`source`, explicit `revision`, `scheduler_authoritative: true` and
+`evidence_kind: confirmed_by_host`. This is an adapter contract, not independent
+authentication of arbitrary JSON. An operator UI report is `attested_by_operator`,
+never authoritative. Preserve it separately. Do not combine it with a local
+digest or retrofit a label onto historical evidence. Legacy ACTIVE observations
+can request a pause; legacy PAUSED evidence needs fresh host confirmation.
 
 External host actions are emitted once per reserved attempt. The caller records
 `request_id`, `attempt`, `status` and `source` through `--external-outcome` before

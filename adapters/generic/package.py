@@ -51,6 +51,7 @@ def adapter_metadata(repo_root: Path) -> AdapterMetadata:
         capability_file=CAPABILITY_FILE,
         output_committed=False,
         files=[
+            FileSpec(output="LICENSE", source="LICENSE", mode=0o644),
             FileSpec(output="README.md", template="README.md"),
             FileSpec(output="cli/install.md", template="cli/install.md"),
             FileSpec(output="checklists/future-adapter.md", template="future-adapter.md"),

@@ -1,0 +1,5 @@
+# Keep raw delivery records private in this historical project.
+# Only the public summary and these rules belong in Git.
+*
+!/.gitignore
+!/publication_review.md

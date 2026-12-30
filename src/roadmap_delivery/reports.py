@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from .paths import (
     automation_dir_candidates,
     extract_roadmap_references,
     is_lifecycle_roadmap_sibling,
+    package_repo_root,
     resolve_repo_path,
     slug_forms,
     state_candidates,
@@ -357,11 +359,21 @@ def build_host_coverage_report(
     }
 
 
+def action_temp_parent(repo_root: Path) -> Path:
+    # The caller can set even the system temporary directory inside its checkout.
+    candidates = [os.environ.get("RUNNER_TEMP"), tempfile.gettempdir(), os.environ.get("TEMP"),
+                  os.environ.get("TMP"), "/tmp" if os.name == "posix" else None]
+    for value in candidates:
+        if not value or not Path(value).is_absolute():
+            continue
+        parent = Path(value).resolve()
+        if not parent.is_relative_to(repo_root) and parent.is_dir() and os.access(parent, os.W_OK | os.X_OK):
+            return parent
+    raise ValueError("Set RUNNER_TEMP to a writable directory outside the repository.")
+
+
 def action_default_path(repo_root: Path, suffix: str) -> Path:
-    runner_temp = os.environ.get("RUNNER_TEMP")
-    root = Path(runner_temp).expanduser() if runner_temp else repo_root
-    if not root.is_absolute():
-        root = repo_root / root
+    root = Path(tempfile.mkdtemp(prefix="roadmap-delivery-", dir=action_temp_parent(repo_root)))
     return root / f"roadmap-delivery-validate.{suffix}"
 
 
@@ -381,15 +393,11 @@ def resolve_github_output_file(repo_root: Path, value: str) -> Path:
     return path.resolve()
 
 
-def run_action_json(command: Sequence[str], cwd: Path) -> Dict[str, Any]:
-    proc = subprocess.run(
-        list(command),
-        cwd=cwd,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
+def run_action_json(command: Sequence[str], cwd: Path, repo_root: Path) -> Dict[str, Any]:
+    # Git and its platform helpers also create temporary files during readback.
+    with tempfile.TemporaryDirectory(dir=action_temp_parent(repo_root)) as scratch:
+        env = dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch, GIT_OPTIONAL_LOCKS="0")
+        proc = subprocess.run(list(command), cwd=cwd, env=env, text=True, capture_output=True, check=False)
     try:
         payload: Any = json.loads(proc.stdout)
     except json.JSONDecodeError:
@@ -410,16 +418,6 @@ def command_status(result: Dict[str, Any], ok_statuses: set[str]) -> str:
     return "failed"
 
 
-def action_issue_codes(payload: Dict[str, Any]) -> set[str]:
-    codes: set[str] = set()
-    for section in ("errors", "warnings"):
-        for item in payload.get(section, []):
-            code = item.get("code") if isinstance(item, dict) else None
-            if code:
-                codes.add(str(code))
-    return codes
-
-
 def build_github_action_report(
     *,
     repo_root: Path,
@@ -429,8 +427,8 @@ def build_github_action_report(
     automation_dir: str = "",
     strict: bool = False,
     allow_warning: Iterable[str] = (),
-    privacy_scan: bool = True,
-    adapter_check: bool = True,
+    privacy_scan: Optional[bool] = None,
+    adapter_check: Optional[bool] = None,
     release_check: bool = False,
     review_evidence: bool = True,
     report_file: Path,
@@ -441,9 +439,12 @@ def build_github_action_report(
     repo_root = repo_root.expanduser().resolve()
     commands: List[Dict[str, Any]] = []
 
-    if roadmap_slug or automation_id:
+    if roadmap_slug or automation_id or automation_dir or roadmap_path:
+        # Resolve both Python processes from the executing distribution. Ignore
+        # caller import paths, site hooks and bytecode writes in the consumer.
         validate_command = [
             python_executable,
+            "-ESB",
             "-m",
             "roadmap_delivery.cli",
             "validate",
@@ -455,12 +456,16 @@ def build_github_action_report(
             validate_command.extend(["--roadmap-slug", roadmap_slug])
         if automation_id:
             validate_command.extend(["--automation-id", automation_id])
+        if roadmap_path:
+            validate_command.extend(["--roadmap-path", roadmap_path])
+        if automation_dir:
+            validate_command.extend(["--automation-dir", automation_dir])
         if strict:
             validate_command.append("--strict")
         for warning in split_action_values(allow_warning):
             validate_command.extend(["--allow-warning", warning])
-        validation = run_action_json(validate_command, repo_root)
-        validation_status = "passed" if validation["returncode"] == 0 else "failed"
+        validation = run_action_json(validate_command, Path(__file__).resolve().parents[1], repo_root)
+        validation_status = command_status(validation, {"ok", "warning"})
     else:
         validation = {
             "command": None,
@@ -470,7 +475,7 @@ def build_github_action_report(
                 "errors": [
                     {
                         "code": "missing_validation_target",
-                        "message": "Set roadmap-slug or automation-id for offline validation.",
+                        "message": "Specify a roadmap slug, path, automation directory or ID.",
                     }
                 ],
                 "warnings": [],
@@ -486,46 +491,30 @@ def build_github_action_report(
     errors_count = len(validation_errors) if isinstance(validation_errors, list) else 0
     warnings_count = len(validation_warnings) if isinstance(validation_warnings, list) else 0
 
-    if review_evidence:
-        codes = action_issue_codes(validation_report)
-        if validation_status == "blocked":
-            review_status = "blocked"
-        elif codes.intersection({"review_artifact_missing", "review_artifact_schema_error"}):
-            review_status = "missing"
-        else:
-            review_status = "present"
-    else:
-        review_status = "not-requested"
+    review_status = validation_report.get("review_evidence_status", "blocked") if review_evidence else "not-requested"
+    # A consumer may contain arbitrary lookalike files. Only the framework
+    # checkout that supplied this runtime can supply executable checks.
+    framework = package_repo_root() == repo_root
+    check_errors = []
 
-    if adapter_check:
-        adapter = run_action_json(
-            [python_executable, "scripts/build_adapters.py", "--repo-root", str(repo_root), "--check", "--json"],
-            repo_root,
+    def framework_check(name: str, enabled: Optional[bool], script: str, expected: str, *flags: str) -> str:
+        if enabled is False or (enabled is None and not framework):
+            return "not-requested"
+        path = repo_root / script
+        if not framework or path.resolve() != path or not path.is_file():
+            reason = f"{name} requires {script} in the trusted framework checkout."
+            check_errors.append({"code": "framework_check_unavailable", "message": reason})
+            commands.append({"name": name, "command": None, "returncode": None, "stdout": {}, "stderr": reason})
+            return "failed"
+        result = run_action_json(
+            [python_executable, "-ISB", script, "--repo-root", str(repo_root), *flags, "--json"], repo_root, repo_root
         )
-        adapter_status = command_status(adapter, {"ok"})
-        commands.append({"name": "adapter-check", **adapter})
-    else:
-        adapter_status = "not-requested"
+        commands.append({"name": name, **result})
+        return command_status(result, {expected})
 
-    if privacy_scan:
-        privacy = run_action_json(
-            [python_executable, "scripts/check_release_privacy.py", "--repo-root", str(repo_root), "--json"],
-            repo_root,
-        )
-        privacy_status = command_status(privacy, {"passed"})
-        commands.append({"name": "privacy-scan", **privacy})
-    else:
-        privacy_status = "not-requested"
-
-    if release_check:
-        release = run_action_json(
-            [python_executable, "scripts/build_release.py", "--repo-root", str(repo_root), "--check", "--json"],
-            repo_root,
-        )
-        release_status = command_status(release, {"ok"})
-        commands.append({"name": "release-check", **release})
-    else:
-        release_status = "not-requested"
+    adapter_status = framework_check("adapter-check", adapter_check, "scripts/build_adapters.py", "ok", "--check")
+    privacy_status = framework_check("privacy-scan", privacy_scan, "scripts/check_release_privacy.py", "passed")
+    release_status = framework_check("release-check", release_check, "scripts/build_release.py", "ok", "--check")
 
     if live_host_smoke:
         hosts = split_action_values(live_hosts) or ["requested"]
@@ -538,7 +527,7 @@ def build_github_action_report(
     outputs = {
         "validation-status": validation_status,
         "warnings-count": str(warnings_count),
-        "errors-count": str(errors_count),
+        "errors-count": str(errors_count + len(check_errors)),
         "review-evidence-status": review_status,
         "adapter-status": adapter_status,
         "privacy-status": privacy_status,
@@ -565,7 +554,7 @@ def build_github_action_report(
         "outputs": outputs,
         "commands": commands,
         "host_coverage": build_host_coverage_report(repo_root),
-        "errors": [],
+        "errors": check_errors,
     }
 
 
@@ -590,6 +579,8 @@ def write_github_action_report(report: Dict[str, Any], report_file: Path, report
         command = item.get("command")
         command_text = " ".join(command) if command else "not run"
         lines.append(f"- {item['name']}: {item.get('returncode')} {command_text}")
+    for error in report.get("errors", []):
+        lines.append(f"- {error['code']}: {error['message']}")
     report_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -597,7 +588,12 @@ def write_github_action_outputs(output_file: Path, outputs: Dict[str, str]) -> N
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with output_file.open("a", encoding="utf-8") as handle:
         for key, value in outputs.items():
-            handle.write(f"{key}={value}\n")
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*", key):
+                raise ValueError("Invalid GitHub output name")
+            delimiter = "EOF_" + secrets.token_hex(16)
+            while delimiter in value.splitlines():
+                delimiter = "EOF_" + secrets.token_hex(16)
+            handle.write(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
 
 
 def print_github_action_text(report: Dict[str, Any]) -> None:
@@ -605,6 +601,8 @@ def print_github_action_text(report: Dict[str, Any]) -> None:
     print(f"report-file: {report['outputs'].get('report-file')}")
     for key, value in report.get("outputs", {}).items():
         print(f"{key}: {value}")
+    for error in report.get("errors", []):
+        print(f"{error['code']}: {error['message']}")
 
 
 def add_warning(warnings: List[Dict[str, str]], code: str, message: str) -> None:

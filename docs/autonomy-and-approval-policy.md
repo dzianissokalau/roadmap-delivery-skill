@@ -36,7 +36,10 @@ python3.12 -I -S "$INSTALLED_SKILL/scripts/roadmap_delivery.py" terminal-closeou
   --repo-root . --roadmap-slug YOUR_SLUG --runner-snapshot runner-readback.json --json
 ```
 
-The snapshot shape is documented in `docs/migration-guide.md`. Use the host
+The terminal snapshot shape is documented in [Runtime control](runtime-control-contract.md).
+Only an adapter with matching, machine-readable host evidence may supply
+`evidence_kind: confirmed_by_host`. A UI observation is `attested_by_operator`:
+record it separately, keep the hard stop and do not repeat the update. Use the host
 update action requested by this output, preserve non-status settings, obtain
 fresh readback and rerun the same command to record the verified receipt. If
 capability/readback fails, retain the journal, alert and specific pending result;

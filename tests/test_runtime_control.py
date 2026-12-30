@@ -21,7 +21,9 @@ def runner(status="ACTIVE"):
     identity = {"id": "fixture", "cwd": "/fixture", "project_id": "project", "execution_environment": "local"}
     return {
         "kind": "scheduled", "expected": identity,
-        "observed": {**identity, "status": status, "model": "fixture-model", "reasoning_effort": "xhigh",
+        "observed": {**identity, "status": status, "evidence_kind": "confirmed_by_host",
+                     "source": "fake host", "revision": "1", "scheduler_authoritative": True,
+                     "model": "fixture-model", "reasoning_effort": "xhigh",
                      "prompt_guards": {"state_first": True, "terminal": True, "blocked_remediation": True}},
         "capabilities": {"status_update": True, "readback": True},
     }
@@ -97,6 +99,13 @@ class RuntimeControlTests(unittest.TestCase):
 
     def test_confirmed_pause_and_manual_finalization(self):
         state = phase_state(status="completed_pending_pause")
+        for kind in (None, "attested_by_operator", "local_config"):
+            observed = runner("PAUSED")
+            observed["observed"]["evidence_kind"] = kind
+            pending = decide_control(state, evidence=final_evidence(), runner=observed)
+            self.assertEqual(pending["reason_code"], "pause_unconfirmed")
+            self.assertFalse(pending["completion_claim"])
+            self.assertFalse(pending["extract_phase"])
         paused = decide_control(state, evidence=final_evidence(), runner=runner("PAUSED"))
         self.assertEqual(paused["action"], "record_receipt")
         self.assertTrue(paused["completion_claim"])

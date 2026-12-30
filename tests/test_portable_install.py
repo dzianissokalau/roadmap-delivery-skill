@@ -13,6 +13,51 @@ from tests import test_install_smoke as smoke
 from tests.test_install_smoke import REPO_ROOT, DEMO_SLUG, DEMO_AUTOMATION_ID
 
 
+class EditableInstallTests(unittest.TestCase):
+    def test_offline_editable_install_leaves_checkout_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "checkout"
+            source.mkdir()
+            for name in (".gitignore", "VERSION", "pyproject.toml", "LICENSE"):
+                shutil.copyfile(REPO_ROOT / name, source / name)
+            shutil.copytree(REPO_ROOT / "src/roadmap_delivery", source / "src/roadmap_delivery",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            env = dict(os.environ, HOME=str(root), PIP_NO_INDEX="1", PIP_CONFIG_FILE=os.devnull,
+                       GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            for key in ("PYTHONPATH", "PYTHONHOME", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
+                env.pop(key, None)
+
+            def run(*args, cwd=source):
+                result = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+                return result.stdout.strip()
+
+            run("git", "init", "-q")
+            run("git", "add", "--", ".gitignore", "src", "VERSION", "pyproject.toml", "LICENSE")
+            before = run("git", "status", "--short", "-uall")
+            venv = source / ".venv"
+            run(sys.executable, "-I", "-m", "venv", "--without-pip", venv)
+            # Use the test interpreter's offline build tools. Install only into
+            # the fresh prefix and run its entry point with the target Python.
+            run(sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-index",
+                "--no-deps", "--no-build-isolation", "--ignore-installed", "--prefix", venv, "-e", ".")
+            python = venv / "bin/python"
+            version = (source / "VERSION").read_text().strip()
+            probe = """import importlib.metadata as metadata, json, roadmap_delivery
+dist = metadata.distribution('roadmap-delivery')
+print(json.dumps([roadmap_delivery.__file__, roadmap_delivery.__version__, dist.version,
+                  json.loads(dist.read_text('direct_url.json'))['dir_info']['editable']]))
+"""
+            origin, runtime, package, editable = json.loads(run(python, "-I", "-c", probe, cwd=root))
+            self.assertEqual(Path(origin).resolve(), source / "src/roadmap_delivery/__init__.py")
+            self.assertEqual((runtime, package, editable), (version, version, True))
+            self.assertEqual(run(python, "-I", venv / "bin/roadmap-delivery", "version", cwd=root),
+                             f"roadmap-delivery {version}")
+            self.assertEqual(run("git", "status", "--short", "-uall"), before)
+            self.assertEqual(run("git", "diff", "--name-only"), "")
+
+
 class PortableInstallTests(unittest.TestCase):
     def test_ci_and_published_action_examples_use_supported_python(self):
         import re
@@ -246,10 +291,16 @@ class PortableInstallTests(unittest.TestCase):
     def test_helper_execution_bytecode_does_not_create_build_drift(self):
         env = os.environ.copy()
         env.pop("PYTHONPYCACHEPREFIX", None)
-        proc = subprocess.run([sys.executable, "-I", "-S", str(REPO_ROOT / "skill/roadmap-delivery-skill/scripts/inspect_delivery_state.py"), "--help"],
-                              cwd=self.storage.name, env=env, capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        for builder in ("build_adapters.py", "build_codex_package.py"):
-            proc = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / builder), "--repo-root", str(REPO_ROOT), "--check", "--json"],
-                                  cwd=self.storage.name, env=env, capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        # This test deliberately writes bytecode. Keep it out of the contributor's checkout.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.unpack_archive(str(self.artifacts["source_archive"]), tmp, filter="data")
+            source = next(Path(tmp).iterdir())
+            skill = source / "skill/roadmap-delivery-skill"
+            proc = subprocess.run([sys.executable, "-I", "-S", str(skill / "scripts/inspect_delivery_state.py"), "--help"],
+                                  cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(any((skill / "runtime").rglob("*.pyc")))
+            for builder in ("build_adapters.py", "build_codex_package.py"):
+                proc = subprocess.run([sys.executable, str(source / "scripts" / builder), "--repo-root", str(source),
+                                       "--check", "--json"], cwd=tmp, env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from roadmap_delivery.approval import default_approval_policy
-from roadmap_delivery.automation import RunnerError, resume_terminal_closeout
+from roadmap_delivery.automation import RunnerError, resume_terminal_closeout, runner_snapshot
 from roadmap_delivery.cli import main
 from roadmap_delivery.state import load_json_object, write_json_object
 from tests.test_runner_updates import CONFIG, FakeRunner
@@ -111,6 +111,30 @@ class TerminalCloseoutTests(unittest.TestCase):
             result = resume_terminal_closeout(root, path, adapter=host)
             self.assertEqual(result["status"], "invalid_input"); self.assertEqual(host.requests, [])
             self.assertFalse(result["completion_claim"])
+
+    def test_composite_pause_evidence_cannot_complete_or_reissue(self):
+        host = FakeRunner({**CONFIG, "status": "PAUSED"})
+        local = {"config": host.config, "revision": "a" * 64, "scheduler_authoritative": True,
+                 "source": "Operator saw PAUSED; other fields and digest from local settings"}
+        for stalled in (False, True):
+            with self.subTest(stalled=stalled), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = self.fixture(root, stalled=stalled)
+                for snapshot in (local, {**local, "evidence_kind": "attested_by_operator"},
+                                 runner_snapshot(host.config, source="no revision", evidence_kind="confirmed_by_host")):
+                    result = resume_terminal_closeout(root, path, observed=snapshot)
+                    self.assertEqual(result["status"], "unsupported")
+                    self.assertEqual(result["state_status"], "blocked" if stalled else "completed_pending_pause")
+                    self.assertFalse(result["completion_claim"])
+                    self.assertFalse(result["extract_phase"])
+                    self.assertIsNone(result["receipt"])
+                    self.assertIsNone(result["action_request"])
+                    self.assertEqual(result["attempts"], 0)
+                verified = resume_terminal_closeout(root, path, observed=host.readback("fixture"))
+                self.assertEqual(verified["receipt"]["evidence_kind"], "confirmed_by_host")
+                self.assertEqual(verified["completion_claim"], not stalled)
+                self.assertEqual(verified["attempts"], 0)
+                self.assertEqual(len(list((path.parent / "alerts").glob("*.md"))), 1)
 
     def test_already_paused_manual_and_unscheduled_are_explicit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -394,6 +418,19 @@ class TerminalCloseoutTests(unittest.TestCase):
             self.assertEqual(errors,[])
             errors=[];self.assertFalse(validate_terminal_closeout(state,'ACTIVE',errors)['scheduler_pause_confirmed'])
             self.assertEqual(errors[0]['code'],'terminal_runner_reactivated')
+            for key, value in (("evidence_kind", "attested_by_operator"), ("revision", "different")):
+                changed = copy.deepcopy(state)
+                changed["terminal_closeout"]["last_readback"][key] = value
+                errors = []
+                self.assertFalse(validate_terminal_closeout(changed, "PAUSED", errors)["scheduler_pause_confirmed"])
+                self.assertEqual(errors[0]["code"], "terminal_receipt_unproven")
+            receipt = state["terminal_closeout"]["receipt"]
+            for kind in (None, "attested_by_operator"):
+                receipt["evidence_kind"] = kind
+                errors = []
+                self.assertFalse(validate_terminal_closeout(state, "PAUSED", errors)["scheduler_pause_confirmed"])
+                self.assertEqual(errors[0]["code"], "terminal_receipt_unproven")
+            receipt["evidence_kind"] = "confirmed_by_host"
             state['terminal_closeout']['receipt']['scheduler_authoritative']=False;errors=[]
             self.assertFalse(validate_terminal_closeout(state,'PAUSED',errors)['scheduler_pause_confirmed'])
             self.assertEqual(errors[0]['code'],'terminal_receipt_unproven')

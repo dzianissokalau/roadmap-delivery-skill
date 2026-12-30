@@ -2,19 +2,23 @@
 
 ## Supported Versions
 
-Security fixes are accepted for the active `main` branch and active roadmap
-delivery branches in this repository. No separately versioned release line is
-published yet; release version support begins when the release and versioning
-phase introduces tagged artifacts.
+Report issues against the current 0.3.x source line, including the 0.3.1
+candidate, on Python 3.12. Include the revision you tested. Older revisions
+have no separate maintenance commitment.
+
+The tools assume a trusted workstation and cooperating writers on a POSIX
+filesystem. Local locks, checksums and policy files cannot protect evidence
+from another writer with the same access. Review code and hooks before use.
+Keep untrusted consumer content separate from the trusted Action checkout.
 
 ## Reporting A Vulnerability
 
-Prefer a private GitHub Security Advisory for this repository. If that channel
-is unavailable, open a minimal public issue asking for a security contact and
-do not include exploit details, secrets, private paths, or vulnerable
-automation artifacts in the public issue.
+Use [private vulnerability reporting](https://github.com/dzianissokalau/roadmap-delivery-skill/security/advisories/new)
+if enabled. If unavailable, use the documentation issue form to request
+a private contact. Share only that request publicly. Wait for a private
+channel before sending any technical details.
 
-Include:
+In private, include the following information.
 
 - affected file paths or package versions
 - impact and reproduction steps
@@ -32,9 +36,10 @@ Treat these surfaces as sensitive before release or external publication:
 - credentials, tokens, cookies, API keys, and private keys
 - generated release bundles and any manually copied install package
 
-Repository-local automation artifacts are useful review evidence, but they are
-not release package inputs unless a future phase explicitly changes that
-contract.
+Keep raw records out of release archives. Older Git revisions retain paths
+from historical deliveries. A clean current snapshot does not erase them.
+If a real credential appears, stop sharing the material, notify the owner
+privately and arrange revocation without copying the value into a report.
 
 ## Secret Handling
 
@@ -47,8 +52,10 @@ Run the release privacy scanner before publication:
 
 ```bash
 python3 scripts/check_release_privacy.py --repo-root .
+python3 scripts/check_release_privacy.py --repo-root . --surface tracked \
+  --exclude-fixture tests/test_privacy_sanitization.py --json
 ```
 
-The scanner catches common local path leaks, obvious token shapes, private key
-markers, and forbidden release bundle paths. It is a guardrail, not a complete
-DLP system.
+The second command reads the Git index and excludes only two synthetic
+assertions. Inspect the proposed files and scan the final bundles separately.
+The scanner detects common patterns and can miss sensitive content.

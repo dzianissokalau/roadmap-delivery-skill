@@ -2,6 +2,25 @@
 
 All notable local framework release changes are recorded here.
 
+## 0.3.1 - Local candidate
+
+- Use the committed demo for CI and synthetic projects for regression tests.
+  The local Action checks required review evidence from a separate consumer.
+- Keep historical run files private in the candidate. Earlier Git revisions
+  still contain local paths. Back up older checkouts before updating.
+- Ship the project license at both package roots and in all six archives.
+  Check version metadata, release notes and generated resources before building.
+- Add a focused contributor workflow and exercise a real offline editable install.
+- Require host evidence for a confirmed pause. Keep operator observations separate.
+- Isolate runner fixtures, align Action and quickstart examples with the CLI,
+  and accept safe tar directory markers during bundle scans.
+
+### Compatibility Notes
+
+Python 3.12 and a cooperative POSIX workspace remain required. Remote Action
+qualification (E1) and six known runtime regression cases (B1/B2) remain open.
+See the [0.3.1 notes](docs/release-notes-0.3.1.md) before testing an upgrade.
+
 ## 0.3.0 - 2026-10-14
 
 Source version for runtime reliability and portable installation. Tagged release

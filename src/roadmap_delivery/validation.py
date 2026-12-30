@@ -17,6 +17,7 @@ from .git import run_git
 from .paths import (
     extract_roadmap_references,
     is_lifecycle_roadmap_sibling,
+    lifecycle_roadmap_stem,
     package_repo_root,
     runtime_resource_root,
     path_for_report,
@@ -392,12 +393,20 @@ def find_automation_id(forms: Dict[str, Optional[str]], warnings: List[Finding])
     return None
 
 
-def choose_state_file(repo_root: Path, forms: Dict[str, Optional[str]], errors: List[Finding]) -> Tuple[Optional[Path], Optional[Dict[str, Any]]]:
-    candidates = state_candidates(repo_root, forms)
+def choose_state_file(repo_root: Path, forms: Dict[str, Optional[str]], errors: List[Finding],
+                      automation_dir: str = "") -> Tuple[Optional[Path], Optional[Dict[str, Any]]]:
+    candidates = ([repo_root / automation_dir / "delivery_state.json"] if automation_dir
+                  else state_candidates(repo_root, forms))
     for candidate in candidates:
+        if not candidate.resolve().is_relative_to(repo_root):
+            add(errors, "invalid_automation_dir", "Delivery state must be inside the repository.")
+            return None, None
         if candidate.exists():
             try:
-                return candidate, load_json_object(candidate)
+                state = load_json_object(candidate)
+                if not state:
+                    add(errors, "invalid_state_shape", "Delivery state must not be empty.", candidate)
+                return candidate, state
             except JsonObjectError as exc:
                 message = str(exc)
                 if message.startswith("Invalid JSON"):
@@ -552,12 +561,13 @@ def validate_review_verdicts(
     review_schema: Optional[Dict[str, Any]] = None,
     *,
     legacy_mode: bool = False,
+    valid_reviews: Optional[Dict[Path, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     report = {"files_checked": 0, "schema_errors": 0}
     if not review_dir.exists():
         add(errors, "missing_review_dir", "Review directory does not exist.", review_dir)
         return report
-    if not review_dir.is_dir():
+    if review_dir.is_symlink() or not review_dir.is_dir():
         add(errors, "review_path_not_directory", "Review path is not a directory.", review_dir)
         return report
 
@@ -568,9 +578,12 @@ def validate_review_verdicts(
 
     for path in review_files:
         report["files_checked"] += 1
+        if path.is_symlink() or not path.is_file():
+            add(errors, "review_file_unreadable", "Expected a regular review file.", path)
+            continue
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             add(errors, "review_file_unreadable", f"Cannot read review file: {exc}", path)
             continue
         verdicts = [match.group(1).strip().lower() for match in re.finditer(r"(?im)^Verdict:\s*([A-Za-z_-]+)\s*$", text)]
@@ -585,6 +598,9 @@ def validate_review_verdicts(
                 add(errors, "invalid_review_verdict", f"Review verdict {verdict!r} is not one of {sorted(VALID_REVIEW_VERDICTS)}.", path)
         artifact = parse_review_artifact(text, verdicts[-1])
         messages = validate_json_schema(artifact, review_schema) if review_schema is not None else []
+        if (valid_reviews is not None and (not messages or legacy_mode)
+                and len(set(verdicts)) == 1 and verdicts[-1] in VALID_REVIEW_VERDICTS):
+            valid_reviews[path.resolve()] = artifact
         report["schema_errors"] += record_schema_messages(
             "review_artifact",
             messages,
@@ -595,6 +611,42 @@ def validate_review_verdicts(
             legacy_code="legacy_review_artifact_schema",
         )
     return report
+
+
+def review_due(state: Dict[str, Any], complete: bool) -> bool:
+    """Advancement resets the iteration count but retains the previous review."""
+    return bool(complete or normalized(state.get("status")) in {"reviewing", "fixing"}
+                or state.get("review_iterations") or state.get("last_delivered_phase") or state.get("last_review"))
+
+
+def review_evidence_status(
+    repo_root: Path, state: Dict[str, Any], complete: bool,
+    valid_reviews: Dict[Path, Dict[str, Any]], errors: List[Finding],
+) -> str:
+    if not review_due(state, complete):
+        return "not_due"
+
+    current_due = normalized(state.get("status")) in {"reviewing", "fixing", "delivered"}
+    review = state.get("last_review") if isinstance(state.get("last_review"), dict) else {}
+    reference = review.get("file")
+    artifact = None
+    if isinstance(reference, str) and reference.strip():
+        path = repo_root / reference
+        try:
+            if not path.is_symlink():
+                artifact = valid_reviews.get(path.resolve(strict=True))
+        except (OSError, RuntimeError, ValueError):
+            pass  # A broken or cyclic reference cannot provide evidence.
+    # A final review can follow the last delivered numbered phase.
+    required_phase = (state.get("current_phase") if current_due
+                      else review.get("phase") or state.get("last_delivered_phase"))
+    if (artifact and (not review.get("phase") or artifact["phase"] == review["phase"])
+            and (not required_phase or artifact["phase"] == required_phase)
+            and (not review.get("verdict") or artifact["verdict"] == normalized(review["verdict"]))):
+        return "present"
+    add(errors, "review_artifact_missing",
+        "Required last_review.file must name a matching review in this project's reviews directory.")
+    return "missing"
 
 
 def load_policy(policy_path: Path, errors: List[Finding]) -> Optional[Dict[str, Any]]:
@@ -1024,13 +1076,19 @@ def validate_terminal_closeout(state: Dict[str, Any], automation_status: Optiona
     result.update(status=closeout.get("status"), required_action=closeout.get("required_action"))
     receipt = closeout.get("receipt")
     if closeout.get("status") in {"paused", "already_paused"}:
-        verified = (isinstance(receipt, dict) and receipt.get("paused") is True
-                    and receipt.get("readback_status") == "PAUSED"
-                    and receipt.get("scheduler_authoritative") is True
-                    and bool(receipt.get("source")) and bool(receipt.get("observed_revision"))
-                    and receipt.get("runner_id") == closeout.get("runner_id")
-                    and receipt.get("request_id") == closeout.get("intent_id")
-                    and bool(receipt.get("settings_sha256")))
+        from .automation import RunnerError, automation_id_from_state, verify_pause_receipt
+
+        # Rebuild the receipt from its bound observation, not just a success flag.
+        runner_id = automation_id_from_state(state)
+        try:
+            expected = verify_pause_receipt(closeout.get("last_readback"), {"id": runner_id}, closeout.get("request"))
+            expected["status"] = closeout["status"]
+            verified = (isinstance(receipt, dict) and runner_id == closeout.get("runner_id")
+                        and expected["request_id"] == closeout.get("intent_id")
+                        and all(receipt.get(key) == value for key, value in expected.items())
+                        and receipt.get("paused") is True and receipt.get("scheduler_authoritative") is True)
+        except RunnerError:
+            verified = False
         if not verified:
             add(errors, "terminal_receipt_unproven", "Successful terminal outcome lacks an authoritative identity-bound PAUSED receipt.")
         elif automation_status == "ACTIVE":
@@ -1267,7 +1325,8 @@ def validate_lifecycle_filename(roadmap_path: Optional[Path], header: Dict[str, 
 
 
 def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Optional[str], *,
-             host_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+             host_capabilities: Optional[Dict[str, Any]] = None, roadmap_path: str = "",
+             automation_dir: str = "") -> Dict[str, Any]:
     errors: List[Finding] = []
     warnings: List[Finding] = []
     info: List[Finding] = []
@@ -1284,7 +1343,25 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
         schemas[schema_name] = schema
         schema_paths[schema_name] = str(schema_path) if schema_path else None
 
+    if not roadmap_slug and not automation_dir:
+        if roadmap_path:
+            stem = lifecycle_roadmap_stem(Path(roadmap_path)) or ""
+            # Some project slugs include the word "roadmap" (e.g. demo-roadmap).
+            choices = unique([stem, stem.removesuffix("_roadmap")])
+            matches = [slug for slug in choices if any(p.is_file() for p in state_candidates(repo_root, slug_forms(slug)))]
+            if len(matches) > 1:
+                add(errors, "ambiguous_roadmap_slug", "Provide the roadmap slug or automation directory.")
+                return {"errors": errors, "warnings": warnings, "info": info}
+            roadmap_slug = matches[0] if matches else choices[-1]
+        elif automation_id:
+            roadmap_slug = automation_id.removesuffix("-delivery")
+    if roadmap_slug and (Path(roadmap_slug).name != roadmap_slug or roadmap_slug == ".."):
+        add(errors, "invalid_roadmap_slug", "Roadmap slug must be a single directory name.")
+        return {"errors": errors, "warnings": warnings, "info": info}
     forms = slug_forms(roadmap_slug)
+    if automation_id and (Path(automation_id).name != automation_id or automation_id == ".."):
+        add(errors, "invalid_automation_id", "Automation ID must be a single directory name.")
+        return {"errors": errors, "warnings": warnings, "info": info}
     if not automation_id:
         automation_id = find_automation_id(forms, warnings)
 
@@ -1311,7 +1388,7 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
     else:
         add(warnings, "automation_config_not_found", "No automation config was found for the supplied slug.")
 
-    state_file, state = choose_state_file(repo_root, forms, errors)
+    state_file, state = choose_state_file(repo_root, forms, errors, automation_dir)
     state_dir = state_file.parent if state_file else None
     delivery_log = state_dir / "delivery_log.md" if state_dir else None
     review_dir = state_dir / "reviews" if state_dir else None
@@ -1348,23 +1425,15 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
     elif not delivery_log.is_file():
         add(errors, "delivery_log_not_file", "Delivery log path is not a file.", delivery_log)
 
-    review_schema_report = None
-    if review_dir is not None:
-        review_schema_report = validate_review_verdicts(
-            review_dir,
-            errors,
-            warnings,
-            schemas.get("review_artifact"),
-            legacy_mode=bool(state_schema_report and state_schema_report.get("mode") == "compatibility"),
-        )
-
-    state_roadmap_value = state.get("roadmap")
-    roadmap_path = resolve_repo_path(repo_root, str(state_roadmap_value)) if state_roadmap_value else None
+    roadmap_value = roadmap_path or state.get("roadmap")
+    roadmap_path = resolve_repo_path(repo_root, str(roadmap_value)) if roadmap_value else None
     roadmap_text = None
     roadmap_header: Dict[str, str] = {}
     if not roadmap_path:
         add(errors, "missing_state_roadmap", "State does not define a roadmap path.")
-    elif not roadmap_path.exists():
+    elif not roadmap_path.resolve().is_relative_to(repo_root):
+        add(errors, "invalid_roadmap_path", "Roadmap must be inside the repository.")
+    elif not roadmap_path.is_file():
         add(errors, "missing_roadmap_file", "Roadmap path from state does not exist.", roadmap_path)
     else:
         roadmap_text = read_text(roadmap_path, errors, "roadmap_unreadable")
@@ -1372,6 +1441,20 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
             roadmap_header = parse_roadmap_header(roadmap_text)
 
     complete = is_complete_state(state, roadmap_header)
+    review_schema_report = None
+    valid_reviews: Dict[Path, Dict[str, Any]] = {}
+    # Git does not preserve an empty directory in a new checkout.
+    if review_dir is not None and (review_dir.exists() or review_dir.is_symlink() or review_due(state, complete)):
+        review_schema_report = validate_review_verdicts(
+            review_dir,
+            errors,
+            warnings,
+            schemas.get("review_artifact"),
+            legacy_mode=bool(state_schema_report and state_schema_report.get("mode") == "compatibility"),
+            valid_reviews=valid_reviews,
+        )
+
+    review_status = review_evidence_status(repo_root, state, complete, valid_reviews, errors)
     validate_lifecycle_filename(roadmap_path, roadmap_header, complete, errors, warnings)
 
     if roadmap_header:
@@ -1503,6 +1586,7 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
         "state_file": path_for_report(state_file),
         "delivery_log": path_for_report(delivery_log),
         "review_dir": path_for_report(review_dir),
+        "review_evidence_status": review_status,
         "roadmap_path": path_for_report(roadmap_path),
         "roadmap_status": roadmap_header.get("status"),
         "roadmap_current_phase": roadmap_header.get("current phase"),

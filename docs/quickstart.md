@@ -8,7 +8,7 @@ published packages, or edits to a live Codex or Claude configuration.
 Read `docs/who-this-is-for.md` first if you are deciding whether this workflow
 fits your project.
 
-## Start From The Local 0.3.0 Artifact
+## Start From The Local 0.3.1 Artifact
 
 Use Python 3.12 and a POSIX environment. From the candidate source checkout,
 build locally, then extract the entire skill into an isolated directory:
@@ -17,7 +17,7 @@ build locally, then extract the entire skill into an isolated directory:
 python3.12 scripts/build_release.py --output-dir dist --json
 export TRIAL_HOME="$(mktemp -d)"
 mkdir -p "$TRIAL_HOME/skill" "$TRIAL_HOME/project"
-tar -xzf dist/roadmap-delivery-codex-skill-0.3.0.tar.gz \
+tar -xzf dist/roadmap-delivery-codex-skill-0.3.1.tar.gz \
   -C "$TRIAL_HOME/skill" --strip-components=1
 export INSTALLED_SKILL="$TRIAL_HOME/skill"
 cd "$TRIAL_HOME/project"
@@ -33,7 +33,7 @@ python3.12 -I -S "$INSTALLED_SKILL/scripts/roadmap_delivery.py" validate \
   --repo-root . --roadmap-slug trial --json
 ```
 
-For Claude, extract `roadmap-delivery-claude-plugin-0.3.0.tar.gz` instead and
+For Claude, extract `roadmap-delivery-claude-plugin-0.3.1.tar.gz` instead and
 set `INSTALLED_SKILL` to its `skills/roadmap-delivery-skill` directory. These
 helpers need no pip, site packages, checkout imports or target-project schemas.
 Validation can report expected setup warnings (missing runner and branch); it
@@ -171,7 +171,10 @@ python3 -m roadmap_delivery.cli scaffold \
   --json
 ```
 
-Then validate the created artifacts:
+For this new scaffold only, validate before creating a runner or a review.
+These six exceptions cover an unbound runner, unknown model and effort,
+an empty review directory, and initial Git status. Inspect the warnings even
+on exit 0. Do not carry this allowlist into delivery checks.
 
 ```bash
 python3 -m roadmap_delivery.cli validate \
@@ -180,6 +183,9 @@ python3 -m roadmap_delivery.cli validate \
   --automation-id example-roadmap-delivery \
   --strict \
   --allow-warning missing_automation_config \
+  --allow-warning automation_model_unknown \
+  --allow-warning automation_reasoning_unknown \
+  --allow-warning empty_review_dir \
   --allow-warning current_branch_name_mismatch \
   --allow-warning worktree_dirty \
   --json
