@@ -180,12 +180,64 @@ class QualityGateTests(unittest.TestCase):
                         build["validate_release_inputs"](root, VERSION)
                     path.write_text(text)
 
+    def test_ci_and_release_event_selection(self):
+        # The two flow lists use JSON syntax so the offline suite needs no YAML dependency.
+        import json
+
+        cases = (
+            ("push", "codex/feature", False),
+            ("push", "feature", False),
+            ("push", "main", True),
+            ("pull_request", "opened", True),
+            ("pull_request", "synchronize", True),
+            ("pull_request", "reopened", True),
+            ("pull_request", "closed", False),
+            ("pull_request", "edited", False),
+            ("workflow_dispatch", None, True),
+        )
+        for filename in ("ci.yml", "release-check.yml"):
+            with self.subTest(workflow=filename):
+                workflow = self.read_workflow(filename)
+                events = re.search(
+                    r"^on:\n  pull_request:\n    types: (\[.*\])\n"
+                    r"  push:\n    branches: (\[.*\])\n  workflow_dispatch:\n(?=\n\S)",
+                    workflow, re.MULTILINE,
+                )
+                self.assertIsNotNone(events)
+                actions, branches = map(json.loads, events.groups())
+                self.assertCountEqual(actions, ["opened", "synchronize", "reopened"])
+                self.assertEqual(branches, ["main"])
+                for event, value, expected in cases:
+                    with self.subTest(event=event, value=value):
+                        allowed = {"pull_request": actions, "push": branches, "workflow_dispatch": [None]}
+                        self.assertEqual(value in allowed[event], expected)
+
+    def test_only_superseded_pr_runs_share_a_cancellable_group(self):
+        names = set()
+        for filename, expected_name, job in (
+            ("ci.yml", "CI", "Quality Gates (${{ matrix.os }}, Python ${{ matrix.python }})"),
+            ("release-check.yml", "Release Check", "Build Release Artifact"),
+        ):
+            workflow = self.read_workflow(filename)
+            self.assertTrue(workflow.startswith(f"name: {expected_name}\n"))
+            self.assertIn(f"\n    name: {job}\n", workflow)
+            names.add(expected_name.casefold())
+            # Pin the actual Actions expressions: same PR, same event, same workflow.
+            # A run ID instead of a shared ref keeps main and dispatch runs independent.
+            self.assertIn(
+                "\nconcurrency:\n"
+                "  group: ${{ github.workflow }}-${{ github.event_name }}-"
+                "${{ github.event.pull_request.number || github.run_id }}\n"
+                "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+                workflow,
+            )
+        self.assertEqual(len(names), 2)
+
     def test_release_check_builds_local_artifact_without_publication(self):
         workflow = self.read_workflow("release-check.yml")
 
         required_snippets = (
             "name: Release Check",
-            "'codex/**'",
             "python3 -m unittest discover -s tests -v",
             "python3 scripts/build_codex_package.py --check",
             "python3 scripts/check_release_privacy.py --repo-root .",
