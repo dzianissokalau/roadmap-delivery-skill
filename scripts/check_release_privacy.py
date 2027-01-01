@@ -17,6 +17,9 @@ import sys
 import tarfile
 from typing import Any, Optional, Sequence
 
+if not (3, 11) <= sys.version_info[:2] < (3, 15):
+    raise SystemExit("Roadmap delivery requires Python 3.11 through 3.14.")
+
 
 DEFAULT_RELEASE_PATHS = (
     "README.md",

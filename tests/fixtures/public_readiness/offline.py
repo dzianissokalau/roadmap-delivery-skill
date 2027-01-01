@@ -47,5 +47,5 @@ def demo_consumer(base):
 def cli(root, env, command, *args):
     return subprocess.run(
         [sys.executable, "-m", "roadmap_delivery.cli", command, "--repo-root", str(root), *args],
-        cwd=root, env=env, text=True, capture_output=True, check=False,
+        cwd=root, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True, check=False, timeout=60,
     )

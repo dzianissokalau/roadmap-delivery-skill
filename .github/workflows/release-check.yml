@@ -31,7 +31,7 @@ jobs:
         run: python3 -m pip install 'setuptools>=68' wheel
 
       - name: Install package
-        run: python3 -m pip install -e .
+        run: python3 -m pip install --no-index --no-deps --no-build-isolation -e .
 
       - name: Check framework adapters
         run: python3 scripts/build_adapters.py --check
@@ -58,7 +58,7 @@ jobs:
         env:
           PIP_NO_INDEX: '1'
           PYTHONNOUSERSITE: '1'
-        run: python3 -m unittest tests.test_runtime_scenarios tests.test_portable_install tests.test_terminal_closeout tests.test_runtime_migrations tests.test_host_smoke -v
+        run: python3 -m unittest tests.test_runtime_scenarios tests.test_portable_install tests.test_terminal_closeout tests.test_runtime_migrations tests.test_host_smoke tests.test_claude_hooks tests.test_runtime_entrypoints tests.test_baseline_regressions tests.test_release_builder tests.test_quality_gates -v
 
       - name: Build local release artifacts
         run: python3 scripts/build_release.py --output-dir dist --json

@@ -24,6 +24,7 @@ from .reports import (
     write_github_action_report,
 )
 from .scaffold import (
+    DEFAULT_MODEL,
     DEFAULT_MAX_STALLED_RUNS,
     ScaffoldOptions,
     apply_scaffold_plan as apply_scaffold_artifact_plan,
@@ -103,6 +104,7 @@ def run_inspect(args: argparse.Namespace) -> int:
         roadmap_slug=args.roadmap_slug,
         automation_id=args.automation_id,
         capabilities_file=args.capabilities_file,
+        context=args.context,
     )
     try:
         report = _with_cli_fields(inspect_state(namespace), "inspect")
@@ -126,6 +128,11 @@ def run_inspect(args: argparse.Namespace) -> int:
                 "status",
                 "automation_id",
                 "automation_status",
+                "delivery_profile",
+                "runner_binding",
+                "invocation_context",
+                "observed_host_status",
+                "desired_runner_status",
                 "roadmap_path",
                 "state_file",
                 "state_status",
@@ -139,6 +146,7 @@ def run_inspect(args: argparse.Namespace) -> int:
                 "last_run_quality",
                 "adaptive_model_decision",
                 "pause_status",
+                "delivery_facts",
                 "current_branch",
                 "worktree_dirty",
             ),
@@ -158,7 +166,7 @@ def run_validate(args: argparse.Namespace) -> int:
     repo_root = _repo_root(args.repo_root)
     metadata = load_json_object(Path(args.capabilities_file)) if args.capabilities_file else None
     report = validate(repo_root, args.roadmap_slug, args.automation_id, host_capabilities=metadata,
-                      roadmap_path=args.roadmap_path, automation_dir=args.automation_dir)
+                      roadmap_path=args.roadmap_path, automation_dir=args.automation_dir, context=args.context)
     attach_approval_policy_report(report, repo_root)
     report = _with_cli_fields(report, "validate")
     if args.json:
@@ -182,6 +190,7 @@ def run_plan_control(args: argparse.Namespace) -> int:
         report = build_control_plan(
             _repo_root(args.repo_root), args.roadmap_slug, args.automation_id,
             evidence=evidence, runner=runner, event=args.event,
+            context=args.context,
             host_capabilities=load_json_object(Path(args.capabilities_file)) if args.capabilities_file else None,
         )
     except (RuntimeError, ValueError, OSError) as exc:
@@ -194,22 +203,67 @@ def run_plan_control(args: argparse.Namespace) -> int:
     return int(report["exit_code"])
 
 
+def run_bind_runner(args: argparse.Namespace) -> int:
+    from .automation import RunnerError, bind_runner
+    try:
+        if args.context == "ci":
+            raise RunnerError("read_only_context", "CI cannot bind a scheduler.")
+        report = bind_runner(_repo_root(args.repo_root), args.roadmap_slug, args.automation_id,
+                             args.project_id, Path(args.runner_snapshot), args.expected_revision,
+                             previous_revision=args.previous_revision,
+                             host_capabilities=load_json_object(Path(args.capabilities_file)) if args.capabilities_file else None)
+    except (RuntimeError, ValueError, OSError) as exc:
+        report = {"status": "error", "reason_code": getattr(exc, "code", "binding_input_unreadable"),
+                  "reason": str(exc), "changed": False}
+    report.update(cli_schema_version=CLI_SCHEMA_VERSION, command="bind-runner", invocation_context=args.context)
+    if args.json:
+        _print_json(report)
+    else:
+        _print_key_values(report, ("status", "runner_binding", "reason_code", "reason"))
+    return 2 if report["status"] == "error" else 0
+
+
+def run_confirm_pause(args: argparse.Namespace) -> int:
+    from .automation import confirm_pause
+    from .alerts import find_state_file
+    try:
+        if args.context != "interactive":
+            raise ValueError("Only a human operator can attest a pause interactively.")
+        root = _repo_root(args.repo_root)
+        record = confirm_pause(root, find_state_file(root, args.roadmap_slug), actor=args.actor,
+                               runner_id=args.automation_id, intent_id=args.intent_id,
+                               reason=args.reason, evidence=args.evidence)
+        report = {"status": "attested_by_operator", "attestation": record, "exit_code": 0}
+    except (RuntimeError, ValueError, OSError) as exc:
+        report = {"status": "refused", "reason": str(exc), "exit_code": 2}
+    report.update(command="confirm-pause", cli_schema_version=CLI_SCHEMA_VERSION, scheduler_pause_confirmed=False)
+    if args.json:
+        _print_json(report)
+    else:
+        _print_key_values(report, ("status", "reason", "attestation"))
+    return report["exit_code"]
+
+
 def run_terminal_closeout(args: argparse.Namespace) -> int:
     from .automation import resume_terminal_closeout
     from .alerts import find_state_file
     root = _repo_root(args.repo_root)
     try:
+        if args.context == "ci":
+            raise ValueError("CI cannot run terminal closeout.")
         state_file = root / args.state_file if args.state_file else find_state_file(root, args.roadmap_slug)
         observed = load_json_object(Path(args.runner_snapshot)) if args.runner_snapshot else None
         outcome = load_json_object(Path(args.external_outcome)) if args.external_outcome else None
-        report = resume_terminal_closeout(root, state_file, observed=observed, external_outcome=outcome)
+        options = {"finalize_run": args.finalize_run} if args.finalize_run is not None else {}
+        report = resume_terminal_closeout(root, state_file, observed=observed, external_outcome=outcome,
+                                          **options)
     except (RuntimeError, ValueError, OSError) as exc:
         report = {"exit_code": 2, "result": "invalid_input", "reason": str(exc), "extract_phase": False}
-    report.update(cli_schema_version=CLI_SCHEMA_VERSION, command="terminal-closeout")
+    report.update(cli_schema_version=CLI_SCHEMA_VERSION, command="terminal-closeout", invocation_context=args.context)
     if args.json:
         _print_json(report)
     else:
-        _print_key_values(report, ("command", "status", "required_action", "action_request", "receipt"))
+        _print_key_values(report, ("command", "status", "pause_outcome", "required_action", "reason", "action_request", "receipt"))
     return int(report["exit_code"])
 
 
@@ -233,6 +287,23 @@ def run_plan_migration(args: argparse.Namespace) -> int:
     return code
 
 
+def run_verify_migration(args: argparse.Namespace) -> int:
+    from .migrations import verify_migration
+    try:
+        report = verify_migration(load_json_object(Path(args.plan_file)),
+                                  load_json_object(Path(args.runner_snapshot)),
+                                  Path(args.policy_file), args.expected_revision)
+    except (RuntimeError, ValueError, OSError) as exc:
+        report = {"status": "needs-decision", "receipt": None,
+                  "errors": [{"code": getattr(exc, "code", "migration_input_invalid"), "message": str(exc)}]}
+    report.update(cli_schema_version=CLI_SCHEMA_VERSION, command="verify-migration", read_only=True)
+    if args.json:
+        _print_json(report)
+    else:
+        _print_key_values(report, ("status", "receipt", "errors"))
+    return 0 if report["status"] == "verified" else 2
+
+
 def attach_approval_policy_report(report: Dict[str, Any], repo_root: Path) -> None:
     if "approval_policy" in report:
         return
@@ -249,13 +320,24 @@ def attach_approval_policy_report(report: Dict[str, Any], repo_root: Path) -> No
     report.setdefault("errors", []).extend(approval_report.get("errors", []))
 
 
+def _setup_capabilities(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
+    if not args.capabilities_file:
+        return None
+    try:
+        return load_json_object(Path(args.capabilities_file))
+    except (JsonObjectError, OSError) as exc:
+        args.parser.error(f"Cannot load --capabilities-file: {exc}")
+
+
 def run_scaffold(args: argparse.Namespace) -> int:
     options = ScaffoldOptions(
+        initial_model=args.initial_model, reasoning_effort=args.reasoning_effort,
         repo_root=_repo_root(args.repo_root),
         roadmap_slug=args.roadmap_slug,
         automation_id=args.automation_id,
         approval_mode=args.approval_mode,
         approval_operations=args.approval_operation,
+        host_capabilities=_setup_capabilities(args),
         max_stalled_runs=args.max_stalled_runs,
         pause_on_completion=args.pause_on_completion,
         pause_on_stall=args.pause_on_stall,
@@ -271,6 +353,9 @@ def run_scaffold(args: argparse.Namespace) -> int:
         return 1
     if not args.dry_run:
         apply_scaffold_artifact_plan(report)
+        if report["errors"]:
+            _print_json(report) if args.json else _print_key_values(report, ("status", "errors"))
+            return 1
     if args.json:
         _print_json(report)
     else:
@@ -297,9 +382,11 @@ def run_wizard(args: argparse.Namespace) -> int:
         initial_phase=args.initial_phase,
         approval_mode=args.approval_mode,
         approval_operations=args.approval_operation,
-        initial_model=args.initial_model,
+        host_capabilities=_setup_capabilities(args),
+        initial_model=args.initial_model if args.initial_model is not None else (DEFAULT_MODEL if args.host_target == "codex" else ""),
         reasoning_effort=args.reasoning_effort,
         cadence=args.cadence,
+        project_id=args.project_id,
         execution_environment=args.execution_environment,
         host_target=args.host_target,
         branch_prefix=args.branch_prefix,
@@ -472,6 +559,11 @@ def add_state_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--automation-id", help="Codex automation id under ~/.codex/automations.")
 
 
+def add_context_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--context", choices=("interactive", "scheduled", "ci"), default="interactive",
+                        help="Caller for this invocation only. CI cannot bind or close out a runner.")
+
+
 def add_validation_paths(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--roadmap-path", default="", help="Repository-local roadmap to validate.")
     parser.add_argument("--automation-dir", default="", help="Repository-local directory containing delivery_state.json.")
@@ -489,6 +581,7 @@ def add_strict_flags(parser: argparse.ArgumentParser) -> None:
 
 
 def add_setup_safety_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--capabilities-file", help="Trusted model and effort metadata. Required for max and ultra.")
     parser.add_argument(
         "--max-stalled-runs",
         type=int,
@@ -539,12 +632,14 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_parser = subparsers.add_parser("inspect", help="Inspect delivery state without mutating files.")
     add_common_flags(inspect_parser)
     add_state_flags(inspect_parser)
+    add_context_flag(inspect_parser)
     add_strict_flags(inspect_parser)
     inspect_parser.set_defaults(func=run_inspect, parser=inspect_parser)
 
     validate_parser = subparsers.add_parser("validate", help="Validate roadmap delivery artifacts.")
     add_common_flags(validate_parser)
     add_state_flags(validate_parser)
+    add_context_flag(validate_parser)
     add_validation_paths(validate_parser)
     add_strict_flags(validate_parser)
     validate_parser.set_defaults(func=run_validate, parser=validate_parser)
@@ -552,19 +647,41 @@ def build_parser() -> argparse.ArgumentParser:
     control_parser = subparsers.add_parser("plan-control", help="Inspect a pure runtime decision; execute no effects.")
     add_common_flags(control_parser)
     add_state_flags(control_parser)
+    add_context_flag(control_parser)
     control_parser.add_argument("--event", default="start_run", choices=("start_run", "operator_resume", "phase_review", "advance_phase", "record_outcome", "recover_run"))
     control_parser.add_argument("--evidence-file", help="Validated evidence JSON object.")
     control_parser.add_argument("--runner-snapshot", help="Observed runner/identity/capability JSON; file config alone supplies no host capability.")
     control_parser.set_defaults(func=run_plan_control, parser=control_parser)
 
+    bind = subparsers.add_parser("bind-runner", help="Verify a scheduler snapshot and bind local setup once.")
+    add_common_flags(bind)
+    add_context_flag(bind)
+    bind.add_argument("--roadmap-slug", required=True)
+    bind.add_argument("--automation-id", required=True)
+    bind.add_argument("--project-id", required=True, help="Trusted project identity independent of the snapshot.")
+    bind.add_argument("--runner-snapshot", required=True, help="Fresh authoritative host readback JSON.")
+    bind.add_argument("--expected-revision", required=True, help="Expected opaque host revision.")
+    bind.add_argument("--previous-revision", help="Previously bound PAUSED revision for operator activation.")
+    bind.add_argument("--capabilities-file", help="Trusted adapter/operator model metadata JSON.")
+    bind.set_defaults(func=run_bind_runner, parser=bind)
+
     terminal_parser = subparsers.add_parser("terminal-closeout", help="Resume terminal alert/receipt; emit host tool action, never edit live config.")
     add_common_flags(terminal_parser)
+    add_context_flag(terminal_parser)
     terminal_state = terminal_parser.add_mutually_exclusive_group(required=True)
     terminal_state.add_argument("--roadmap-slug")
     terminal_state.add_argument("--state-file")
     terminal_parser.add_argument("--runner-snapshot", help="Authoritative full runner config/revision/source JSON, supplied by host adapter.")
     terminal_parser.add_argument("--external-outcome", help="Host action outcome JSON with exact request_id, attempt, status and source.")
+    terminal_parser.add_argument("--finalize-run", help="Enter finalization from the last accepted journal run and prepare an independent review packet.")
     terminal_parser.set_defaults(func=run_terminal_closeout, parser=terminal_parser)
+
+    attest = subparsers.add_parser("confirm-pause", help="Interactively record a human observation without contacting the scheduler.")
+    add_common_flags(attest)
+    add_context_flag(attest)
+    for field in ("roadmap-slug", "automation-id", "intent-id", "actor", "reason", "evidence"):
+        attest.add_argument("--" + field, required=True)
+    attest.set_defaults(func=run_confirm_pause, parser=attest)
 
     migration_parser = subparsers.add_parser("plan-migration", help="Read-only exact saved-prompt and policy upgrade plan; no host effects.")
     migration_parser.add_argument("--roadmap-slug", required=True)
@@ -576,10 +693,19 @@ def build_parser() -> argparse.ArgumentParser:
     migration_parser.add_argument("--json", action="store_true")
     migration_parser.set_defaults(func=run_plan_migration, parser=migration_parser)
 
+    verify = subparsers.add_parser("verify-migration", help="Check an externally applied migration without effects.")
+    verify.add_argument("--plan-file", required=True, help="Original plan-migration JSON.")
+    verify.add_argument("--runner-snapshot", required=True, help="Authoritative post-change scheduler readback.")
+    verify.add_argument("--expected-revision", required=True, help="Independently observed post-change revision.")
+    verify.add_argument("--policy-file", required=True)
+    verify.add_argument("--json", action="store_true")
+    verify.set_defaults(func=run_verify_migration, parser=verify)
+
     for name, help_text in (
         ("phase-preflight", "Inspect prerequisites using the shared planner."),
         ("plan-retarget", "Plan a constrained next-run target without host effects."),
         ("progress", "Start, recover or record one verifier-backed unique run."),
+        ("alert", "Record a local operator alert under the progress lock."),
     ):
         subparsers.add_parser(name, help=help_text, add_help=False)
 
@@ -625,6 +751,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="OPERATION=allow|deny",
         help="Custom operation decision for --approval-mode custom. May be repeated.",
     )
+    scaffold_parser.add_argument("--initial-model", default=DEFAULT_MODEL)
+    scaffold_parser.add_argument("--reasoning-effort", choices=sorted(ALLOWED_REASONING_EFFORTS), default="xhigh")
     add_setup_safety_flags(scaffold_parser)
     scaffold_parser.add_argument("--dry-run", action="store_true", help="Plan files without writing them.")
     add_strict_flags(scaffold_parser)
@@ -650,14 +778,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="OPERATION=allow|deny",
         help="Custom operation decision for --approval-mode custom. May be repeated.",
     )
-    wizard_parser.add_argument("--initial-model", default="gpt-5.5", help="Initial model target to record.")
+    wizard_parser.add_argument("--initial-model", help="Initial model target. Required for non-Codex hosts.")
     wizard_parser.add_argument(
         "--reasoning-effort",
         default="xhigh",
         choices=sorted(ALLOWED_REASONING_EFFORTS),
         help="Initial reasoning effort target to record.",
     )
-    wizard_parser.add_argument("--cadence", default="manual", help="Cadence recommendation to record.")
+    wizard_parser.add_argument("--cadence", default="manual", help="Record manual delivery or pending schedule intent.")
+    wizard_parser.add_argument("--project-id", help="Pin the project identity for later scheduler binding.")
     wizard_parser.add_argument("--execution-environment", default="local", help="Execution environment label to record.")
     wizard_parser.add_argument(
         "--host-target",
@@ -699,11 +828,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # Delegate argument parsing too; helper and CLI flags cannot drift.
-    if argv and argv[0] in {"phase-preflight", "plan-retarget", "progress"}:
+    if argv and argv[0] in {"phase-preflight", "plan-retarget", "progress", "alert"}:
+        from .alerts import main as alert_main
         from .reports import preflight_main, retarget_main
         from .progress import main as progress_main
         routes = {"phase-preflight": preflight_main, "plan-retarget": retarget_main,
-                  "progress": progress_main}
+                  "progress": progress_main, "alert": alert_main}
         return routes[argv[0]](argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)

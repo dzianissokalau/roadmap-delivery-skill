@@ -1,3 +1,5 @@
+import json
+import re
 import unittest
 from pathlib import Path
 
@@ -66,6 +68,57 @@ class CoreSourceTests(unittest.TestCase):
 
         stale_core_files = REQUIRED_REFERENCE_FILES - core_reference_names
         self.assertEqual(set(), stale_core_files)
+
+    def test_templates_and_examples_match_current_schemas(self):
+        from roadmap_delivery.approval import validate_approval_policy
+        from roadmap_delivery.migrations import CURRENT_PROMPT
+        from roadmap_delivery.policy import REASONING_ORDER
+        from roadmap_delivery.state import review_verdict
+        from roadmap_delivery.validation import parse_review_artifact, validate_json_schema
+
+        def schema(name):
+            return json.loads((REPO_ROOT / "schemas" / f"{name}.schema.json").read_text())
+
+        def check(name, value):
+            self.assertEqual(validate_json_schema(value, schema(name)), [], name)
+            if name == "approval_policy":
+                self.assertEqual(validate_approval_policy(value), [])
+
+        def block(path, language):
+            return re.search(r"\x60{3}" + language + r"\n(.*?)\n\x60{3}", path.read_text(), re.S)[1]
+
+        templates = CORE_ROOT / "templates"
+        for name in ("delivery_state", "approval_policy"):
+            check(name, json.loads(block(templates / f"{name}.md", "json")))
+        check("delivery_state", json.loads(block(REPO_ROOT / "automation/codex_phase_gated_delivery_automation_template.md", "json")))
+        self.assertEqual(block(templates / "automation_prompt.md", "text"), CURRENT_PROMPT)
+        body = block(templates / "review_artifact.md", "markdown")
+        check("review_artifact", parse_review_artifact(body, review_verdict(body)))
+        self.assertEqual(schema("provider_config")["$defs"]["reasoning_effort"]["enum"], list(REASONING_ORDER))
+        check("provider_config", json.loads((REPO_ROOT / "config/providers.example.yaml").read_text()))
+        for path in (REPO_ROOT / "examples").rglob("*.json*"):
+            with self.subTest(example=path):
+                if path.suffix == ".jsonl":
+                    for line in path.read_text().splitlines():
+                        check("automation_run_log", json.loads(line))
+                elif path.name == "approval-policy-examples.json":
+                    for value in json.loads(path.read_text()).values():
+                        check("approval_policy", value)
+                elif path.name == "completion-self-pause-state.json":
+                    check("delivery_state", json.loads(path.read_text()))
+                elif path.name == "review_fix_state.json":
+                    state = json.loads(path.with_name("delivery_state.json").read_text())
+                    review = json.loads(path.read_text())
+                    for key in ("current_phase", "roadmap", "review_iterations", "status"):
+                        self.assertEqual(review[key], state[key])
+                elif path.name == "adaptive-escalation-trace.json":
+                    policy = json.loads(path.read_text())["policy"]
+                    check("phase_model_policy", {"schema_version": 1, "max_stalled_runs": 2, "phases": {},
+                            "defaults": {"model": "example", "reasoning_effort": "high"},
+                            "notification": {"mode": "alert_file", "fallback": "alert_file"},
+                            "adaptive_model_policy": policy})
+                else:
+                    check(path.stem, json.loads(path.read_text()))
 
     def test_core_templates_and_prompts_exist(self):
         template_names = {path.name for path in (CORE_ROOT / "templates").glob("*.md")}

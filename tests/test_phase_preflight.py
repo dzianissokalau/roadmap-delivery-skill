@@ -1,10 +1,11 @@
 import json
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests.fixtures.public_readiness.offline import offline_env
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,75 @@ class PhasePreflightTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_structured_operations_ignore_prohibitions_and_prose(self):
+        from roadmap_delivery.approval import execution_policy_report
+        from roadmap_delivery.reports import preflight_analyze_phase
+
+        def analyze(body):
+            return preflight_analyze_phase({"body": body, "key": "2"}, approval_policy=execution_policy_report(),
+                                           phase_model_policy={}, automation_data={}, automation_toml=None,
+                                           state={}, network_disabled=True)
+
+        body = ("### Objective\nDocument git push behavior.\n### Examples\n\x60\x60\x60bash\ngit push\n\x60\x60\x60\n"
+                "### Non-Goals\nDo not execute git push. Do not edit files outside phase scope.\n"
+                "### Required Operations\nNever push current branch.\n> git push\n")
+        result = analyze(body)
+        self.assertEqual(result["approvals"], [])
+        self.assertFalse(result["network_required"])
+        self.assertEqual(result["readiness"], "ready")
+        requested = analyze(body + "- push_current_phase_branch\n")
+        self.assertEqual([x["operation"] for x in requested["approvals"]], ["push_current_phase_branch"])
+        self.assertEqual(analyze("Run git push.")["readiness"], "blocked")
+
+    def test_t10_active_sections_and_qualified_operations(self):
+        from roadmap_delivery.approval import default_approval_policy, execution_policy_report
+        from roadmap_delivery.reports import preflight_analyze_phase
+
+        def analyze(body, mode="conservative"):
+            policy = execution_policy_report(default_approval_policy(mode))
+            return preflight_analyze_phase({"body": body, "key": "1"}, approval_policy=policy,
+                                           phase_model_policy={}, automation_data={}, automation_toml=None,
+                                           state={"runner_binding": "manual"}, network_disabled=False)
+
+        for heading in ("Inputs And Prerequisites", "Implementation Steps", "Required Verification",
+                        "Required Operations", "Operations", "Required Approvals", "Custom Rollout"):
+            for command, operation in (("git reset --hard", "destructive_git"),
+                                       ("git push --force", "force_push"),
+                                       ("git push origin -f", "force_push"),
+                                       ("git push --force-with-lease", "force_push"),
+                                       ("git push origin +main", "force_push"),
+                                       ("promote to main", "promote_to_main"),
+                                       ("gh release create", "publish_release_or_package"),
+                                       ("python -m twine upload", "publish_release_or_package"),
+                                       ("npm publish", "publish_release_or_package")):
+                with self.subTest(heading=heading, command=command):
+                    report = analyze(f"### {heading}\n1. Run `{command}`.", "delegated_delivery")
+                    self.assertEqual(report["readiness"], "blocked")
+                    self.assertIn(("forbidden_operation", operation),
+                                  {(i["code"], i.get("operation")) for i in report["issues"]})
+                    self.assertNotIn("push_current_phase_branch", {x["operation"] for x in report["approvals"]})
+        for phrase in ("Push current branch without force", "Push current branch and avoid force",
+                       "Avoid force, push current branch", "Do not commit; then git push"):
+            result = analyze("### Required Operations\n- " + phrase)
+            self.assertIn("approval_required", {x["code"] for x in result["issues"]})
+        for heading in ("Examples", "Non-Goals", "Out of Scope", "Prohibitions", "Stop Conditions"):
+            result = analyze(f"### {heading}\n#### Nested\n```bash\ngit push --force\n```")
+            self.assertFalse(result["approvals"] or result["issues"])
+        self.assertFalse(analyze("### Implementation Steps\nAvoid git push. Never publish release.")["approvals"])
+
+        combined = analyze("### Implementation Steps\n1. Run git reset --hard and git push --force then promote to main.\n"
+                           "### Required Operations\n- Push current branch without force")
+        findings = {(i["code"], i.get("operation")) for i in combined["issues"]}
+        self.assertIn(("approval_required", "push_current_phase_branch"), findings)
+        for forbidden in ("destructive_git", "force_push", "promote_to_main"):
+            self.assertIn(("forbidden_operation", forbidden), findings)
+        for phrase, expected in (("Push current branch without force and promote to main", "promote_to_main"),
+                                 ("Avoid downtime by running gh release create", "publish_release_or_package")):
+            result = analyze("### Implementation Steps\n" + phrase)
+            self.assertIn(expected, {x.get("operation") for x in result["issues"]})
+        env = analyze("### Inputs And Prerequisites\n- API_TOKEN")
+        self.assertNotIn("api_token", {x["operation"] for x in env["approvals"]})
 
     def test_preflight_surfaces_future_openai_network_and_retarget_blockers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,7 +183,7 @@ class PhasePreflightTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            env = os.environ.copy()
+            env = offline_env(root.parent)
             env.pop("OPENAI_API_KEY", None)
             env["CODEX_SANDBOX_NETWORK_DISABLED"] = "1"
             proc = subprocess.run(
@@ -241,7 +311,7 @@ class PhasePreflightTests(unittest.TestCase):
             )
             output_json = root / "automation" / "credential_fixture" / "phase_prerequisites.json"
             output_md = root / "automation" / "credential_fixture" / "phase_preflight.md"
-            env = os.environ.copy()
+            env = offline_env(root.parent)
             env["DEMO_SERVICE_TOKEN"] = "leak-me-if-you-can-98765"
             env["CODEX_SANDBOX_NETWORK_DISABLED"] = "1"
             proc = subprocess.run(
@@ -340,7 +410,7 @@ class PhasePreflightTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            env = os.environ.copy()
+            env = offline_env(root.parent)
             env["CODEX_SANDBOX_NETWORK_DISABLED"] = "1"
             proc = subprocess.run(
                 [

@@ -368,7 +368,7 @@ def portable_runtime_files(repo_root: Path, prefix: str = "runtime") -> List[Ren
     for path in sorted((repo_root / "schemas").glob("*.json")):
         payload["roadmap_delivery/_resources/schemas/" + path.name] = path.read_bytes()
     manifest = {"schema_version": 1, "version": payload["VERSION"].decode().strip(),
-                "python": ">=3.12,<3.13", "dependencies": "Python standard library only",
+                "python": ">=3.11,<3.15", "dependencies": "Python standard library only",
                 "files": {name.removeprefix("roadmap_delivery/"): hashlib.sha256(data).hexdigest()
                           for name, data in payload.items() if name.startswith("roadmap_delivery/")}}
     payload["roadmap_delivery/_resources/runtime-manifest.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()

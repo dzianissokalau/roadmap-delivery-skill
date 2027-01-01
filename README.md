@@ -5,11 +5,13 @@ roadmap-driven coding work. The repository now separates the canonical workflow
 core from host-specific packaging, with supported Codex and Claude packages plus
 a generic markdown pack for future adapter planning.
 
-The `0.3.1` local candidate requires Python 3.12 (`>=3.12,<3.13`) and a
-POSIX filesystem with cooperating directory locks. It bundles its runtime and
+The `0.4.0` local candidate accepts Python 3.11 through 3.14 on POSIX.
+Only macOS arm64 with CPython 3.12.16 is qualified for offline use.
+Other combinations are unverified. Use a filesystem with cooperating
+directory locks. The candidate bundles its runtime and
 schemas for use outside this checkout. Start with the extracted-package path
 in `docs/quickstart.md`, or install the committed package from GitHub below.
-See `docs/release-notes-0.3.1.md` for upgrade and verification limits. A source
+See `docs/release-notes-0.4.0.md` for upgrade and verification limits. A source
 installation does not imply a published release tag or registry package.
 
 [Repository](https://github.com/dzianissokalau/roadmap-delivery-skill) | [Make a small change](CONTRIBUTING.md) | [Report a security concern](SECURITY.md)
@@ -34,7 +36,7 @@ Key docs:
 - Onboarding wizard contract: `docs/onboarding-wizard.md`
 - Privacy and release sanitization: `docs/privacy-and-sanitization.md`
 - Release process: `docs/release-process.md`
-- Release notes: `docs/release-notes-0.3.1.md`
+- Release notes: `docs/release-notes-0.4.0.md`
 - Security policy: `SECURITY.md`
 - Trademark and licensing: `docs/trademark-and-licensing.md`
 - Who this is for: `docs/who-this-is-for.md`
@@ -188,7 +190,7 @@ Codex package.
 | Approval policy | Supported | `approval_policy.json` selects conservative, delegated, or custom operation permissions. Missing policy falls back to conservative behavior. |
 | Adaptive model policy | Supported | Run quality can retarget the next run within explicit policy caps and saved automation readback. |
 | Provider role config | Supported example | `config/providers.example.yaml` documents reusable role-to-model mappings; runner readback remains authoritative. |
-| Completion and stall self-pause | Default safety behavior | Bound runners request a pause at completion or two stalls by default. Verify the binding and live readback. See the hourly wizard limitations in the 0.3.1 notes. |
+| Completion and stall self-pause | Default safety behavior | Bound runners request a pause at completion or two stalls by default. Verify the binding and live readback. Bind hourly wizard output with verified runner evidence before scheduled delivery. |
 | Adapter generation | Supported | `scripts/build_adapters.py --check` verifies committed Codex and Claude output. |
 | Release artifacts | Local only | Build and verify locally; publication requires explicit human approval. |
 | GitHub Action companion | Supported local action | `.github/actions/roadmap-delivery-validate` delegates to the CLI, adapter check, privacy scan, release check, and review-evidence inspection without requiring secrets. |
@@ -435,20 +437,20 @@ Local equivalent for the release-check artifact build:
 ```bash
 python3 scripts/build_release.py --check
 python3 scripts/build_release.py --output-dir dist --json
-(cd dist && shasum -a 256 -c roadmap-delivery-0.3.1-checksums.sha256)
+(cd dist && shasum -a 256 -c roadmap-delivery-0.4.0-checksums.sha256)
 python3 scripts/check_release_privacy.py --repo-root . \
-  --bundle dist/roadmap-delivery-0.3.1-source.tar.gz \
-  --bundle dist/roadmap-delivery-codex-skill-0.3.1.tar.gz \
-  --bundle dist/roadmap-delivery-claude-plugin-0.3.1.tar.gz \
-  --bundle dist/roadmap-delivery-schemas-0.3.1.tar.gz \
-  --bundle dist/roadmap-delivery-cli-0.3.1.tar.gz \
-  --bundle dist/roadmap-delivery-generic-markdown-pack-0.3.1.tar.gz
+  --bundle dist/roadmap-delivery-0.4.0-source.tar.gz \
+  --bundle dist/roadmap-delivery-codex-skill-0.4.0.tar.gz \
+  --bundle dist/roadmap-delivery-claude-plugin-0.4.0.tar.gz \
+  --bundle dist/roadmap-delivery-schemas-0.4.0.tar.gz \
+  --bundle dist/roadmap-delivery-cli-0.4.0.tar.gz \
+  --bundle dist/roadmap-delivery-generic-markdown-pack-0.4.0.tar.gz
 ```
 
 Release links:
 
 - Changelog: `CHANGELOG.md`
-- Release notes: `docs/release-notes-0.3.1.md`
+- Release notes: `docs/release-notes-0.4.0.md`
 - Release check workflow:
   `https://github.com/dzianissokalau/roadmap-delivery-skill/actions/workflows/release-check.yml`
 

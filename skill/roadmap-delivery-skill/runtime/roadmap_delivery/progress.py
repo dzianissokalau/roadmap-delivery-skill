@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from copy import deepcopy
-import os
+import time
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,7 +19,7 @@ from .approval import approval_decision_for_pause_context, read_approval_policy
 from .control import account_run_outcome, account_verified_repair, decide_control, scope_complete
 from .git import run_git
 from .paths import slug_forms, state_candidates as state_file_candidates
-from .state import JsonObjectError, load_json_object, review_verdict, write_json_object
+from .state import JsonObjectError, atomic_write_text, load_json_object, review_body, review_verdict, write_json_object
 
 
 DEFAULT_MAX_STALLED_RUNS = 2
@@ -382,7 +384,10 @@ def validate_semantic_evidence(repo_root: Path, active: Dict[str, Any], items: A
             if previous.get("blocker_occurrence_id") != active.get("blocker_occurrence_id"):
                 raise ProgressSignatureError("Repair must verify the current blocker occurrence.")
         # Routine automation records cannot prove accepted implementation.
-        if artifact.name in {"delivery_state.json", "delivery_log.md", RUN_LOG_FILENAME} or "reviews" in artifact.parts:
+        parts = artifact.relative_to(repo_root.resolve()).parts
+        if (artifact.name in {"delivery_state.json", "delivery_log.md", "review_fix_state.json",
+                              "review_fix_log.md", RUN_LOG_FILENAME}
+                or "reviews" in parts or ("automation" in parts and "alerts" in parts)):
             raise ProgressSignatureError("Bookkeeping is not semantic progress.")
         verifier_path = _artifact(repo_root, item.get("verifier", {}))
         verifier = load_progress_json_object(verifier_path)
@@ -396,7 +401,7 @@ def validate_semantic_evidence(repo_root: Path, active: Dict[str, Any], items: A
         if kind == "accepted_phase_work":
             review = _artifact(repo_root, verifier.get("review", {}))
             review_text = review.read_text(encoding="utf-8")
-            if review_verdict(review_text) != "delivered" or item["criterion_id"] not in review_text:
+            if review_verdict(review_text) != "delivered" or item["criterion_id"] not in review_body(review_text):
                 raise ProgressSignatureError("Accepted work lacks criterion-specific delivered review.")
         validated.append({**deepcopy(item), "event_keys": _event_keys(item)})
     return validated
@@ -408,11 +413,24 @@ def _recording_lock(state_file: Path):
         import fcntl
     except ImportError as exc:
         raise ProgressSignatureError("This host lacks the required local recording lock capability.") from exc
-    with (state_file.parent / ".progress.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ProgressSignatureError("Another writer is recording this attempt; retry the same run ID.") from exc
+    path = state_file.parent / ".progress.lock"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except (AttributeError, OSError) as exc:
+        raise ProgressSignatureError("Cannot safely open a local, non-symlink recording lock.") from exc
+    with os.fdopen(fd, "a") as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ProgressSignatureError("Recording lock must be a regular file.")
+        # Serialize short concurrent local writes. A stuck owner still fails closed.
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise ProgressSignatureError("Another writer is recording this attempt; retry the same run ID.") from exc
+                time.sleep(0.01)
         try:
             yield
         finally:
@@ -421,11 +439,10 @@ def _recording_lock(state_file: Path):
 
 def append_run_log(run_log_path: Path, entry: Dict[str, Any]) -> None:
     try:
-        with run_log_path.open("a", encoding="utf-8") as fh:
-            fh.write(canonical_json(entry) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-    except OSError as exc:
+        history = run_log_path.read_bytes().decode("utf-8") if run_log_path.exists() else ""
+        separator = "\n" if history and not history.endswith("\n") else ""
+        atomic_write_text(run_log_path, history + separator + canonical_json(entry) + "\n")
+    except (OSError, JsonObjectError) as exc:
         raise ProgressSignatureError(f"Cannot append run log {run_log_path}: {exc}") from exc
 
 
@@ -434,7 +451,12 @@ def _load_recording(state_file: Path) -> Tuple[Dict[str, Any], List[Dict[str, An
     if errors:
         first = errors[0]
         raise ProgressSignatureError(f"Run log is corrupt at line {first.get('line')}: {first.get('message')}")
-    return _replay(load_progress_json_object(state_file), entries), entries
+    state = load_progress_json_object(state_file)
+    if (type(state.get("schema_version", 1)) is not int or state.get("schema_version", 1) != 1
+            or any(type(entry.get("schema_version", 1)) is not int
+                   or entry.get("schema_version", 1) not in (1, JOURNAL_VERSION) for entry in entries)):
+        raise ProgressSignatureError("Unsupported state or journal version. Migrate explicitly before recording.")
+    return _replay(state, entries), entries
 
 
 def _journal(state_file: Path, state: Dict[str, Any], changes: Dict[str, Any], entry: Dict[str, Any]) -> None:
@@ -460,6 +482,12 @@ def start_run(repo_root: Path, state_file: Path, run_id: str, *, timestamp: Opti
         state, entries = _load_recording(state_file)
         if scope_complete(state):
             raise ProgressSignatureError("Completed scope requires terminal closeout, not a new attempt.")
+        from .migrations import activation_issue
+        issue = activation_issue(repo_root, state_file, state)
+        if issue:
+            raise ProgressSignatureError(issue)
+        if state.get("runner_binding") == "bound_scheduled" and state.get("configured_automation_status") == "PAUSED":
+            raise ProgressSignatureError("The bound scheduler is paused. Reconcile activation first.")
         revision = state["progress_accounting"]["revision"]
         if expected_revision is not None and expected_revision != revision:
             raise ProgressSignatureError("Recording revision changed; conflicting writer must stop.")
@@ -628,6 +656,7 @@ def record_verified_repair(repo_root: Path, state_file: Path, semantic_evidence:
             keys = sorted(set(key for item in semantic_evidence for key in _event_keys(item)))
         except (KeyError, TypeError, AttributeError) as exc:
             raise ProgressSignatureError("Malformed repair evidence.") from exc
+        state.setdefault("max_stalled_runs", policy_max_stalled_runs(state_file.parent / "phase_model_policy.json")[0])
         context = state["progress_accounting"].get("blocker_context")
         for entry in entries:
             if (not context and not state.get("blocked_reason")

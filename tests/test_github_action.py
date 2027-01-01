@@ -208,6 +208,8 @@ class ExternalConsumerTests(unittest.TestCase):
         target = self.root / "custom delivery"
         shutil.move(self.state_path.parent, target)
         self.state["last_review"]["file"] = str(Path(target.name) / "reviews" / self.review.name)
+        for check in self.state["last_verification"]["checks"]:
+            check["log_path"] = str(Path(target.name) / Path(check["log_path"]).name)
         (target / self.state_path.name).write_text(json.dumps(self.state))
         plan = (self.root / self.state["roadmap"]).rename(self.root / "in_progress_custom.md")
         args = {"automation-dir": target.name, "roadmap-path": plan.name, "roadmap-slug": ""}

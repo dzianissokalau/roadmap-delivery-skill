@@ -184,9 +184,10 @@ def append_delivery_log(
         lines.append(f"- Notification failure: {notification_failure}")
     lines.append("")
     try:
-        with delivery_log.open("a", encoding="utf-8") as fh:
-            fh.write("\n".join(lines))
-    except OSError as exc:
+        history = delivery_log.read_bytes().decode("utf-8") if delivery_log.exists() else ""
+        if f"- Alert file: `{alert_file}`" not in history.splitlines():
+            atomic_write_text(delivery_log, history + "\n".join(lines))
+    except (OSError, JsonObjectError) as exc:
         raise OperatorAlertError(f"Cannot append delivery log {delivery_log}: {exc}") from exc
 
 
@@ -230,6 +231,19 @@ def write_alert(
     notification_sink: str = "alert_file",
     notification_failure: Optional[str] = None,
 ) -> Dict[str, Any]:
+    from .progress import ProgressSignatureError, _recording_lock
+    try:
+        with _recording_lock(state_file):
+            return _write_alert_locked(repo_root, state_file, kind=kind, reason=reason,
+                                       next_action=next_action, timestamp=timestamp,
+                                       notification_sink=notification_sink, notification_failure=notification_failure)
+    except (OSError, JsonObjectError, ProgressSignatureError) as exc:
+        raise OperatorAlertError(str(exc)) from exc
+
+
+def _write_alert_locked(repo_root: Path, state_file: Path, *, kind: str, reason: str,
+                        next_action: Optional[str], timestamp: Optional[str],
+                        notification_sink: str, notification_failure: Optional[str]) -> Dict[str, Any]:
     if kind not in ALERT_KINDS:
         raise OperatorAlertError(f"Unsupported alert kind {kind!r}. Expected one of {sorted(ALERT_KINDS)}.")
     if notification_sink not in NOTIFICATION_SINKS:
@@ -256,10 +270,14 @@ def write_alert(
         notification_sink=notification_sink,
         notification_failure=notification_failure,
     )
-    try:
-        alert_path.write_text(content, encoding="utf-8")
-    except OSError as exc:
-        raise OperatorAlertError(f"Cannot write alert file {alert_path}: {exc}") from exc
+    # Two distinct alerts may arrive within the same clock tick.
+    stem = alert_path.stem
+    index = 1
+    while alert_path.exists() and alert_path.read_text(encoding="utf-8") != content:
+        index += 1
+        alert_path = alerts_dir / f"{stem}-{index}.md"
+    if not alert_path.exists():
+        atomic_write_text(alert_path, content)
 
     relative_alert = relative_or_absolute(repo_root, alert_path)
     status = notification_status(notification_sink, notification_failure)
@@ -275,11 +293,6 @@ def write_alert(
     if notification_failure:
         state["last_operator_alert"]["notification_failure"] = notification_failure
     state["updated_at"] = timestamp
-    try:
-        write_json_object(state_file, state)
-    except JsonObjectError as exc:
-        raise OperatorAlertError(str(exc)) from exc
-
     append_delivery_log(
         state_file.parent / "delivery_log.md",
         kind=kind,
@@ -290,6 +303,7 @@ def write_alert(
         status=status,
         notification_failure=notification_failure,
     )
+    write_json_object(state_file, state)
 
     return {
         "kind": kind,

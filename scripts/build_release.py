@@ -16,6 +16,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+
+if not (3, 11) <= sys.version_info[:2] < (3, 15):
+    raise SystemExit("Roadmap delivery requires Python 3.11 through 3.14.")
+
 import tomllib
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -128,6 +132,8 @@ def validate_release_inputs(repo_root: Path, version: str) -> None:
     project = metadata.get("project")
     if not isinstance(project, dict) or project.get("version") != version:
         raise ReleaseBuildError("pyproject.toml project.version must match VERSION")
+    if project.get("requires-python") != ">=3.11,<3.15":
+        raise ReleaseBuildError("project.requires-python must match the portable runtime")
     if project.get("license") != {"file": "LICENSE"}:
         raise ReleaseBuildError("pyproject.toml project.license must reference LICENSE")
     resources = repo_root / "src/roadmap_delivery/_resources"
@@ -333,6 +339,7 @@ REQUIRED_FILES = {
     "claude_plugin_package": {
         ".claude-plugin/plugin.json", "README.md", "skills/roadmap-delivery-skill/SKILL.md",
         "agents/reviewer.md", "hooks/hooks.json", "hooks/roadmap_delivery_safety.py",
+        "hooks/scripts/launch.sh",
         "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/runtime-manifest.json",
     },
     "generic_markdown_pack": {
@@ -628,8 +635,9 @@ def build_once(repo_root: Path, output_dir: Path, *, include_paths: bool) -> Dic
             "claude_plugin_path": CLAUDE_PLUGIN_ROOT,
             "generic_markdown_pack": "documentation-only adapter preparation pack",
             "helper_scripts_remain_wrappers": True,
-            "runtime_dependencies": "Python 3.12 standard library only",
-            "requires_python": ">=3.12,<3.13",
+            "runtime_dependencies": "Python standard library only",
+            "qualified_pairs": ["macOS arm64 CPython 3.12.16"],
+            "requires_python": ">=3.11,<3.15",
             "bundled_resources": "Hash-bound canonical schemas and runtime manifest",
             "legacy_state_compatibility": "warning-backed where validators allow it",
             "supported_host_packages": ["codex", "claude"],

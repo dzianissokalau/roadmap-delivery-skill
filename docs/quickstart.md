@@ -8,16 +8,18 @@ published packages, or edits to a live Codex or Claude configuration.
 Read `docs/who-this-is-for.md` first if you are deciding whether this workflow
 fits your project.
 
-## Start From The Local 0.3.1 Artifact
+## Start From The Local 0.4.0 Artifact
 
-Use Python 3.12 and a POSIX environment. From the candidate source checkout,
+These examples use CPython 3.12.16 on macOS arm64. The package accepts
+3.11 through 3.14. Other combinations remain unverified. See
+[compatibility](compatibility.md). From a clean candidate checkout,
 build locally, then extract the entire skill into an isolated directory:
 
 ```bash
 python3.12 scripts/build_release.py --output-dir dist --json
 export TRIAL_HOME="$(mktemp -d)"
 mkdir -p "$TRIAL_HOME/skill" "$TRIAL_HOME/project"
-tar -xzf dist/roadmap-delivery-codex-skill-0.3.1.tar.gz \
+tar -xzf dist/roadmap-delivery-codex-skill-0.4.0.tar.gz \
   -C "$TRIAL_HOME/skill" --strip-components=1
 export INSTALLED_SKILL="$TRIAL_HOME/skill"
 cd "$TRIAL_HOME/project"
@@ -33,7 +35,7 @@ python3.12 -I -S "$INSTALLED_SKILL/scripts/roadmap_delivery.py" validate \
   --repo-root . --roadmap-slug trial --json
 ```
 
-For Claude, extract `roadmap-delivery-claude-plugin-0.3.1.tar.gz` instead and
+For Claude, extract `roadmap-delivery-claude-plugin-0.4.0.tar.gz` instead and
 set `INSTALLED_SKILL` to its `skills/roadmap-delivery-skill` directory. These
 helpers need no pip, site packages, checkout imports or target-project schemas.
 Validation can report expected setup warnings (missing runner and branch); it
@@ -170,6 +172,10 @@ python3 -m roadmap_delivery.cli scaffold \
   --approval-mode conservative \
   --json
 ```
+
+This scaffold leaves runner ownership unspecified. The [wizard](onboarding-wizard.md)
+records manual or pending scheduled ownership explicitly. Both validate the
+proposed files before writing. Preserve the generated review/fix pointers.
 
 For this new scaffold only, validate before creating a runner or a review.
 These six exceptions cover an unbound runner, unknown model and effort,

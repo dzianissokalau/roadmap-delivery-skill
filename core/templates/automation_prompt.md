@@ -3,15 +3,15 @@
 Use concrete paths before saving a runner prompt.
 
 ```text
-Roadmap delivery prompt-template version: 3
+Roadmap delivery prompt-template version: 4
 Run the next safe phase-gated delivery step for the roadmap recorded in
 `automation/<roadmap-slug>/delivery_state.json`. Resolve the current roadmap
 path from `delivery_state.json`; the state roadmap field is authoritative
 across lifecycle renames.
 
-Read these files before acting:
+Use the installed skill references for phase delivery and review. Read the
+current roadmap and the following project files before acting.
 - `automation/<roadmap-slug>/automation_guide.md`
-- `automation/codex_phase_gated_delivery_automation_template.md`
 - `automation/<roadmap-slug>/delivery_state.json`
 - `automation/<roadmap-slug>/delivery_log.md`
 - `automation/<roadmap-slug>/review_fix_state.json`
@@ -19,6 +19,12 @@ Read these files before acting:
 - `automation/<roadmap-slug>/approval_policy.json` when present
 - `automation/<roadmap-slug>/phase_prerequisites.json` and
   `automation/<roadmap-slug>/phase_preflight.md` when present
+
+Check terminal gates first. On completion or the configured number of consecutive
+unique stalls (default two), stop before allocating another run. Write a local
+alert. Reconcile any pending effect before retry. Require fresh machine-readable
+scheduler proof for a pause. Acknowledgements and local settings cannot prove it.
+Never restart a paused runner. Keep the independent final review separate.
 
 Operate on exactly one current phase at a time. Resolve the roadmap from state,
 then reconcile roadmap, state, log, review files, phase model policy, approval
@@ -70,5 +76,8 @@ narrow status-only completion/stall self-pause described above. Do not merge,
 promote, delete branches, install global packages, or run destructive commands
 without explicit human approval; approval modes never cover never-auto
 operations.
+Keep review_fix_state.json aligned with delivery_state.json. Record one semantic
+outcome per stable attempt. Require concrete passing verification checks and a
+linked phase review for advancement. Record final output_file for closeout.
 After advancing state to the next phase, stop.
 ```

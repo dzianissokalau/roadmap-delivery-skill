@@ -95,7 +95,8 @@ class PortableInstallTests(unittest.TestCase):
     def stage(self, root, host, release):
         if release:
             target = root / "extract"
-            shutil.unpack_archive(str(self.artifacts[host + ("_skill_package" if host == "codex" else "_plugin_package")]), target)
+            shutil.unpack_archive(str(self.artifacts[host + ("_skill_package" if host == "codex" else "_plugin_package")]),
+                                  target, filter="data")
             package = next(target.iterdir())
         else:
             package = root / "install"
@@ -187,11 +188,11 @@ class PortableInstallTests(unittest.TestCase):
     def test_cli_source_installs_offline_into_fresh_venv(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            shutil.unpack_archive(str(self.artifacts["cli_source_package"]), root / "source")
+            shutil.unpack_archive(str(self.artifacts["cli_source_package"]), root / "source", filter="data")
             source = next((root / "source").iterdir())
             project, env = self.fixture(root)
-            (project / "VERSION").write_text("7.8.9\n")
-            venv = project / ".venv"
+            (root / "VERSION").write_text("7.8.9\n")
+            venv = root / ".venv"
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], env=env, check=True, capture_output=True)
             wheels = root / "wheels"
             build = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-index", "--no-deps", "--no-build-isolation",
@@ -201,30 +202,68 @@ class PortableInstallTests(unittest.TestCase):
                                       "--no-index", "--no-deps", str(next(wheels.glob('*.whl')))], cwd=project, env=env, capture_output=True, text=True)
             self.assertEqual(install.returncode, 0, install.stderr or install.stdout)
             command = [str(venv / "bin/roadmap-delivery"), "validate", "--repo-root", str(project), "--roadmap-slug", DEMO_SLUG,
-                       "--automation-id", DEMO_AUTOMATION_ID, "--strict", "--allow-warning", "worktree_dirty", "--json"]
+                       "--automation-id", DEMO_AUTOMATION_ID, "--strict", "--json"]
             check = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True)
             self.assertEqual(check.returncode, 0, check.stderr or check.stdout)
             self.assertEqual(json.loads(check.stdout)["errors"], [])
+            self.assertEqual(json.loads(check.stdout)["warnings"], [])
+            command = [str(venv / "bin/roadmap-delivery"), "version"]
+            self.assertEqual(subprocess.check_output(command, cwd=project, env=env, text=True).strip(),
+                             "roadmap-delivery " + (REPO_ROOT / "VERSION").read_text().strip())
             probe = subprocess.run([str(venv / "bin/python"), "-I", "-c", "import roadmap_delivery,roadmap_delivery.paths; print(roadmap_delivery.__file__); print(roadmap_delivery.paths.runtime_resource_root())"],
                                    cwd=project, env=env, capture_output=True, text=True)
             self.assertEqual(probe.returncode, 0, probe.stderr)
             self.assertTrue(all(str(venv) in line for line in probe.stdout.splitlines()), probe.stdout)
             self.assertNotIn(str(REPO_ROOT), probe.stdout)
-            self.assertFalse((venv / "lib/python3.12/site-packages/tomli").exists())
+            self.assertFalse(list(venv.glob("lib/python*/site-packages/tomli")))
 
-    def test_older_python_has_explicit_migration_error(self):
-        older = Path('/usr/bin/python3')
-        if not older.exists() or sys.version_info[:2] < (3, 12):
-            self.skipTest('separate older interpreter unavailable')
-        version = subprocess.check_output([str(older), '-c', 'import sys; print(sys.version_info[:2])'], text=True).strip()
-        if version == '(3, 12)':
-            self.skipTest('older interpreter unavailable')
+    def test_unsupported_interpreters_have_explicit_migration_error(self):
+        from unittest.mock import patch
+        from roadmap_delivery.paths import runtime_resource_root
+        for version in ((3, 10), (3, 15), (4, 0)):
+            with self.subTest(version=version), patch.object(sys, "version_info", version):
+                with self.assertRaisesRegex(ValueError, "Python 3.11 through 3.14"):
+                    runtime_resource_root()
+        # Additionally exercise a real unsupported interpreter when present.
+        other = Path("/usr/bin/python3")
+        if other.exists():
+            probe = subprocess.run([str(other), "-I", "-S", "-c",
+                                    "import sys; sys.exit(int((3, 11) <= sys.version_info[:2] < (3, 15)))"])
+            if probe.returncode == 0:
+                for script in ("build_release.py", "check_release_privacy.py"):
+                    result = subprocess.run([str(other), "-I", "-S", str(REPO_ROOT / "scripts" / script),
+                                             "--help"], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Python 3.11 through 3.14", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                with tempfile.TemporaryDirectory() as tmp:
+                    skill = self.stage(Path(tmp), "codex", True)
+                    proc = subprocess.run([str(other), "-I", "-S", str(skill / "scripts/inspect_delivery_state.py"),
+                                           "--help"], cwd=tmp, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 2)
+                    self.assertIn("Python 3.11 through 3.14", proc.stderr)
+
+    def test_extracted_hook_uses_only_unversioned_python_and_scopes_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
-            skill = self.stage(Path(tmp), 'codex', True)
-            proc = subprocess.run([str(older), '-S', str(skill / 'scripts/inspect_delivery_state.py'), '--help'],
-                                  cwd=tmp, capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 2)
-            self.assertIn('Python 3.12', proc.stderr)
+            root = Path(tmp).resolve()
+            plugin = self.stage(root, "claude", True).parents[1]
+            project, env = self.fixture(root)
+            nested = project / "nested"
+            nested.mkdir()
+            (root / "python3").symlink_to(sys.executable)
+            env["PATH"] = str(root)
+            config = json.loads((plugin / "hooks/hooks.json").read_text())
+            handler = config["hooks"]["PreToolUse"][0]["hooks"][0]
+            argv = [handler["command"], *[arg.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))
+                                         for arg in handler["args"]]]
+            for cwd in (nested, root):
+                proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True,
+                                      input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push"}}))
+                self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+                if cwd == nested:
+                    self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+                else:
+                    self.assertEqual(proc.stdout, "")
 
     def test_missing_runtime_never_borrows_an_available_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -266,9 +305,12 @@ class PortableInstallTests(unittest.TestCase):
             plugin = checkout / "nested/plugin"
             shutil.copytree(REPO_ROOT / "dist/claude", plugin)
             shutil.rmtree(plugin / "skills/roadmap-delivery-skill/runtime")
+            state = checkout / "automation/demo/delivery_state.json"
+            state.parent.mkdir(parents=True)
+            state.write_text('{"roadmap_slug": "demo"}')
             proc = subprocess.run([sys.executable, "-I", "-S", str(plugin / "hooks/roadmap_delivery_safety.py"), "guard-bash"],
                 input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}}),
-                cwd=tmp, capture_output=True, text=True)
+                cwd=checkout, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
             self.assertIn("reinstall", proc.stderr)
 

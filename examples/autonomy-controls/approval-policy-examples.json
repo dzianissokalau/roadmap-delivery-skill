@@ -12,8 +12,8 @@
       "pause_saved_automation": false,
       "push_current_phase_branch": false
     },
-    "pause_automation_on_completion": false,
-    "pause_automation_on_stall": false,
+    "pause_automation_on_completion": true,
+    "pause_automation_on_stall": true,
     "never_auto": [
       "force_push",
       "git_reset_hard",
@@ -25,7 +25,7 @@
       "install_or_sync_global_tools",
       "destructive_filesystem_outside_phase_scope"
     ],
-    "notes": "Default legacy behavior when approval_policy.json is missing."
+    "notes": "Conservative operations with default completion and stall safety pauses."
   },
   "delegated_local": {
     "schema_version": 1,

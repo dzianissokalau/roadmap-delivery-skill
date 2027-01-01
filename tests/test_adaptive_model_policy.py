@@ -57,7 +57,7 @@ class AdaptiveModelPolicyTests(unittest.TestCase):
     def run_plan(self, fixture, *extra_args, allowed_returncodes=(0,)):
         proc = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(PLAN_SCRIPT),
                 "--repo-root",
                 str(fixture.repo_root),
@@ -80,7 +80,7 @@ class AdaptiveModelPolicyTests(unittest.TestCase):
     def run_validate(self, fixture, *extra_args, allowed_returncodes=(0, 1)):
         proc = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 "-m",
                 "roadmap_delivery.cli",
                 "validate",
@@ -106,7 +106,7 @@ class AdaptiveModelPolicyTests(unittest.TestCase):
     def run_inspect(self, fixture, *extra_args, allowed_returncodes=(0,)):
         proc = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 "-m",
                 "roadmap_delivery.cli",
                 "inspect",

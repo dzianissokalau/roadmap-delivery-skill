@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roadmap-delivery"
-version = "0.3.1"
+version = "0.4.0"
 description = "Shared helpers for phase-gated roadmap delivery workflows."
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.11,<3.15"
 license = {file = "LICENSE"}
 
 [project.urls]

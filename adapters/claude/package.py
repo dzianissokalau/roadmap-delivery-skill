@@ -118,6 +118,7 @@ def adapter_metadata(repo_root: Path) -> AdapterMetadata:
             ),
             FileSpec(output="agents/reviewer.md", template="templates/agents/reviewer.md"),
             FileSpec(output="hooks/hooks.json", template="templates/hooks/hooks.json"),
+            FileSpec(output="hooks/scripts/launch.sh", template="templates/hooks/scripts/launch.sh", mode=0o755),
             FileSpec(
                 output="hooks/roadmap_delivery_safety.py",
                 template="templates/hooks/roadmap_delivery_safety.py",

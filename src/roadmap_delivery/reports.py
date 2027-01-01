@@ -20,8 +20,12 @@ from .adaptive import (
     classify_run_quality_from_state, resolve_adaptive_action, validated_flawless_streak,
     retained_host_capabilities, persisted_adaptive_target,
 )
-from .approval import approval_decision_for_pause_context, read_approval_policy
-from .control import decide_control
+from .approval import (
+    APPROVAL_OPERATION_NAMES, approval_decision_for_operation, approval_decision_for_pause_context, read_approval_policy,
+)
+from .automation import (RunnerError, automations_dir, automation_config_path, binding_fingerprints, host_observation,
+                         inspection_runner, validate_runner_snapshot, retarget_settings_digest)
+from .control import decide_control, runner_binding, scope_complete
 from .git import run_git
 from .paths import (
     automation_dir_candidates,
@@ -47,16 +51,25 @@ from .policy import (
     reasoning_effort_satisfies, resolve_phase_target, resolve_model_target, configured_host_support,
 )
 from .progress import ProgressSignatureError, build_run_result
-from .state import JsonObjectError, load_json_object, write_json_object
+from .state import JsonObjectError, load_json_object, review_verdict, verification_passed, write_json_object
 from .toml import parse_minimal_toml
 
 
-DEFAULT_AUTOMATIONS_DIR = Path.home() / ".codex" / "automations"
-AUTOMATIONS_DIR = Path(os.environ.get("AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR", str(DEFAULT_AUTOMATIONS_DIR))).expanduser()
 GITHUB_ACTION_REPORT_SCHEMA_VERSION = 1
 EVIDENCE_BENCHMARK_SCHEMA_VERSION = 1
 HOST_COVERAGE_REPORT_SCHEMA_VERSION = 1
 HOST_CAPABILITY_FILES = ("codex.yaml", "claude.yaml", "generic.yaml")
+
+
+def _runner_root() -> Path:
+    # Honor explicit legacy overrides without caching a personal home at import.
+    return automations_dir(globals().get("AUTOMATIONS_DIR"))
+
+
+def __getattr__(name: str) -> Path:
+    if name == "AUTOMATIONS_DIR":
+        return _runner_root()
+    raise AttributeError(name)
 
 
 def generated_control_bridge(repo_root: Path) -> str:
@@ -75,9 +88,28 @@ def control_plan_for_readback(
     # All reporters resolve current model authority through the execution validator.
     # Terminal decisions still take precedence over its ordinary phase errors.
     evidence = dict(evidence or {})
+    if state.get("delivery_profile") and scope_complete(state):
+        from .automation import _terminal_evidence
+        evidence.update(_terminal_evidence(repo_root, state))
+    evidence.pop("review_provenance_verified", None)
+    if state.get("delivery_profile") and event in ("advance_phase", "phase_review"):
+        from .validation import verified_review
+        review = state.get("last_review")
+        evidence["review_provenance_verified"] = isinstance(review, dict) and verified_review(repo_root, state, review)
+    # A file of caller claims cannot clear a cause or create a verified repair.
+    # Only progress --resolve-blocker or a validated outcome can do that.
+    evidence.pop("verified_repair", None)
+    evidence.pop("repair_verified", None)
+    evidence.pop("model_target_resolution", None)
     candidates = state_candidates(repo_root, slug_forms(state.get("roadmap_slug")))
-    model_path = (state_file.parent / "phase_model_policy.json" if state_file else
-                  next((p.parent / "phase_model_policy.json" for p in candidates if p.is_file()), None))
+    if state_file is None:
+        state_file = next((p for p in candidates if p.is_file()), None)
+    if state_file is not None:
+        from .migrations import activation_issue
+        issue = activation_issue(repo_root, state_file, state)
+        if issue:
+            evidence["activation_pending"] = issue
+    model_path = state_file.parent / "phase_model_policy.json" if state_file else None
     if model_path and model_path.exists():
         from .validation import validate_model_policy
         errors: List[Dict[str, Any]] = []
@@ -85,6 +117,12 @@ def control_plan_for_readback(
         checked_state = {**state, "configured_automation_model": None,
                          "configured_automation_reasoning_effort": None}
         target = validate_model_policy(model_path, checked_state, observed, errors, [], host_capabilities=host_capabilities)
+        resolution = target.get("target_resolution") or {}
+        if resolution:
+            evidence["model_target_resolution"] = resolution
+        if isinstance(observed, dict) and reasoning_effort_exceeds(observed.get("reasoning_effort"), resolution.get("reasoning_cap")):
+            errors.append({"code": "configured_reasoning_above_cap",
+                           "message": "Observed reasoning exceeds the approved phase cap."})
         state = dict(state)
         for key in ("required_model", "required_reasoning_effort"):
             if target.get(key):
@@ -96,9 +134,13 @@ def control_plan_for_readback(
             "automation_model_mismatch", "automation_reasoning_mismatch"}]
         if errors:
             evidence["prerequisite_errors"] = [*evidence.get("prerequisite_errors", []), *errors]
+    elif state.get("runner_binding") == "bound_scheduled":
+        evidence["prerequisite_errors"] = [{"code": "missing_model_policy",
+                                           "message": "Restore the bound project's phase policy."}]
+    binding = runner_binding(state)
     if runner is None:
         expected = {"cwd": str(repo_root), "id": automation_id}
-        automation = state.get("automation") or {}
+        automation = state.get("automation") if isinstance(state.get("automation"), dict) else {}
         for field, value in (("project_id", automation.get("project_id")), ("execution_environment", state.get("configured_execution_environment"))):
             if value:
                 expected[field] = value
@@ -113,8 +155,18 @@ def control_plan_for_readback(
             "terminal": has_hard_stop_guard(prompt),
             "blocked_remediation": has_blocked_remediation_guard(prompt),
         }
-        runner = {"kind": "scheduled" if automation_id else "manual", "expected": expected, "observed": observed, "capabilities": {}}
+        scheduled = binding == "bound_scheduled" or (binding is None and automation_id)
+        runner = {"kind": "scheduled" if scheduled else "manual", "expected": expected, "observed": observed, "capabilities": {}}
     plan = decide_control(state, approval, evidence, runner, event=event)
+    if plan["completion_claim"]:
+        # An inspection plan cannot certify an effect or an alert by itself.
+        from .validation import validate_terminal_closeout
+        closeout = validate_terminal_closeout(state, automation_data.get("status"), [])
+        if (state.get("status") != "completed"
+                or binding != "manual" and not closeout["scheduler_pause_confirmed"]):
+            plan["completion_claim"] = False
+            plan["proposed_state_changes"]["status"] = "completed_pending_pause"
+    plan["runner_binding"] = binding
     plan["prerequisite_errors"] = evidence.get("prerequisite_errors", [])
     return plan
 
@@ -123,11 +175,11 @@ def build_control_plan(
     repo_root: Path, roadmap_slug: Optional[str], automation_id: Optional[str],
     *, evidence: Optional[Dict[str, Any]] = None, runner: Optional[Dict[str, Any]] = None,
     event: str = "start_run",
-    host_capabilities: Optional[Dict[str, Any]] = None,
+    host_capabilities: Optional[Dict[str, Any]] = None, context: str = "interactive",
 ) -> Dict[str, Any]:
     data: Dict[str, Any] = {}
-    if automation_id:
-        config = AUTOMATIONS_DIR / automation_id / "automation.toml"
+    if not roadmap_slug and inspection_runner({}, automation_id, context):
+        config = _runner_root() / automation_id / "automation.toml"
         if config.exists():
             data = parse_minimal_toml(config)
     if not roadmap_slug:
@@ -138,10 +190,31 @@ def build_control_plan(
     if state_file is None:
         raise RuntimeError("No delivery_state.json found for this roadmap")
     state = load_json_object(state_file)
+    automation_id = inspection_runner(state, automation_id, context)
+    if automation_id and runner is None and not data:
+        config = _runner_root() / automation_id / "automation.toml"
+        if config.is_file():
+            data = parse_minimal_toml(config)
     policy = read_approval_policy(repo_root, state_file, state)
     plan = control_plan_for_readback(state, policy, data, repo_root, automation_id,
                                     evidence=evidence, runner=runner, event=event, state_file=state_file, host_capabilities=host_capabilities)
+    # Recheck local artifacts before a caller-supplied verdict can move the pointer.
+    if plan["action"] in {"plan_advancement", "plan_next_and_stop", "prepare_finalization"}:
+        from .validation import validate
+        report = validate(repo_root, roadmap_slug, automation_id, host_capabilities=host_capabilities,
+                          context="ci" if runner is not None else context)
+        errors = list(report["errors"])
+        review = state.get("last_review") or {}
+        if (not isinstance(review, dict) or review.get("file") != (evidence or {}).get("review_file")
+                or review.get("phase") != state["current_phase"] or review.get("verdict") != "delivered"):
+            errors.append({"code": "review_artifact_missing", "message": "Supply the recorded current phase review."})
+        if not verification_passed(repo_root, state.get("last_verification")):
+            errors.append({"code": "verification_evidence_missing", "message": "Supply passing phase checks."})
+        if errors:
+            plan.update(action="block_phase_work", result="blocked", exit_code=1, reason_code=errors[0]["code"],
+                        prerequisite_errors=errors, proposed_state_changes={}, required_effects=[], extract_phase=False)
     plan["state_file"] = str(state_file)
+    plan["invocation_context"] = context
     return plan
 EVIDENCE_BENCHMARK_SCENARIOS = (
     {
@@ -812,6 +885,18 @@ def benchmark_evidence_checks(
 
     checks.append(evidence_check("delivery_state_present", bool(state), path=relative_path(repo_root, state_path)))
     checks.append(evidence_check("delivery_log_present", delivery_log.exists(), path=relative_path(repo_root, delivery_log)))
+    checks.append(evidence_check(
+        "roadmap_lifecycle_consistent",
+        "roadmap_lifecycle_filename_mismatch" not in finding_codes(validate_report, "errors")
+        and bool(state.get("roadmap") and (repo_root / state["roadmap"]).is_file()),
+        path=state.get("roadmap"),
+    ))
+    verdict = None
+    if review_path and review_path.is_file() and not review_path.is_symlink() and review_path.is_relative_to(repo_root):
+        try:
+            verdict = review_verdict(review_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError):
+            pass
     checks.append(
         evidence_check(
             "review_artifact_present",
@@ -822,17 +907,15 @@ def benchmark_evidence_checks(
     checks.append(
         evidence_check(
             "review_verdict_delivered",
-            str(last_review.get("verdict") or "").lower() == "delivered",
+            verdict == "delivered" and normalized(last_review.get("verdict")) == verdict,
             path=relative_path(repo_root, review_path),
-            details=f"verdict={last_review.get('verdict')!r}",
+            details=f"artifact verdict={verdict!r}",
         )
     )
     checks.append(
         evidence_check(
             "verification_checks_recorded",
-            isinstance(verification_checks, list)
-            and bool(verification_checks)
-            and all(str(item.get("status") or "").lower() == "passed" for item in verification_checks if isinstance(item, dict)),
+            verification_passed(repo_root, last_verification),
             path=relative_path(repo_root, state_path),
             details=f"checks={len(verification_checks) if isinstance(verification_checks, list) else 0}",
         )
@@ -872,31 +955,6 @@ def benchmark_evidence_checks(
     return checks
 
 
-def evidence_issues(checks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    issue_codes = {
-        "review_artifact_present": "review_artifact_missing",
-        "verification_checks_recorded": "verification_evidence_missing",
-        "automation_status_matches_state": "automation_status_mismatch",
-    }
-    issues: List[Dict[str, Any]] = []
-    for check in checks:
-        if check.get("passed"):
-            continue
-        code = issue_codes.get(str(check.get("id") or ""))
-        if not code:
-            continue
-        issues.append(
-            {
-                "code": code,
-                "source": "evidence_check",
-                "message": str(check.get("details") or check.get("id") or ""),
-                "path": check.get("path"),
-                "next_action": next_action_for_issue(code),
-            }
-        )
-    return issues
-
-
 def score_evidence_checks(checks: List[Dict[str, Any]]) -> int:
     if not checks:
         return 0
@@ -908,12 +966,11 @@ def score_evidence_checks(checks: List[Dict[str, Any]]) -> int:
     return 0
 
 
-def scenario_scores(scenario: Dict[str, Any], issues: List[Dict[str, Any]], checks: List[Dict[str, Any]]) -> Dict[str, int]:
+def scenario_scores(scenario: Dict[str, Any], issues: List[Dict[str, Any]], checks: List[Dict[str, Any]], expectation_met: bool) -> Dict[str, int]:
     expected_valid = bool(scenario["expected_valid"])
-    invalid_caught = (not expected_valid and bool(issues)) or (expected_valid and not issues)
     recovery_has_next_action = expected_valid or all(issue.get("next_action") for issue in issues)
     return {
-        "invalid_advancement_caught": 2 if invalid_caught else 0,
+        "invalid_advancement_caught": 2 if expectation_met else 0,
         "evidence_completeness": score_evidence_checks(checks),
         "recovery_path_clarity": 2 if recovery_has_next_action else 0,
         "verification_reproducibility": 2,
@@ -939,27 +996,19 @@ def run_evidence_benchmark_scenario(
         if repo_changed:
             commit_benchmark_repo(fixture_repo, f"benchmark scenario {scenario['id']}")
 
-        old_reports_automation_dir = globals()["AUTOMATIONS_DIR"]
-        old_validation_automation_dir = validation_module.AUTOMATIONS_DIR
-        try:
-            globals()["AUTOMATIONS_DIR"] = automations_dir
-            validation_module.AUTOMATIONS_DIR = automations_dir
-            validate_report = validation_module.validate(fixture_repo, roadmap_slug, automation_id)
-            validate_report["status"] = report_status(validate_report)
-            inspect_args = argparse.Namespace(repo_root=str(fixture_repo), roadmap_slug=roadmap_slug, automation_id=automation_id)
-            inspect_report = inspect(inspect_args)
-            inspect_report["status"] = report_status(inspect_report)
-        finally:
-            globals()["AUTOMATIONS_DIR"] = old_reports_automation_dir
-            validation_module.AUTOMATIONS_DIR = old_validation_automation_dir
+        validate_report = validation_module.validate(fixture_repo, roadmap_slug, automation_id, runner_root=automations_dir)
+        validate_report["status"] = report_status(validate_report)
+        inspect_args = argparse.Namespace(repo_root=str(fixture_repo), roadmap_slug=roadmap_slug, automation_id=automation_id)
+        inspect_report = inspect(inspect_args, runner_root=automations_dir)
+        inspect_report["status"] = report_status(inspect_report)
 
         checks = benchmark_evidence_checks(fixture_repo, validate_report, inspect_report)
-        issues = finding_issues(validate_report) + evidence_issues(checks)
-        issue_codes = {str(issue.get("code")) for issue in issues}
-        expected_codes = {str(code) for code in scenario.get("expected_issue_codes", [])}
-        expectation_met = not issues if scenario["expected_valid"] else bool(issue_codes.intersection(expected_codes))
-        scores = scenario_scores(scenario, issues, checks)
+        issues = finding_issues(validate_report)
         validation_error_codes = finding_codes(validate_report, "errors")
+        expectation_met = (validation_error_codes == scenario["expected_issue_codes"]
+                           and (not scenario["expected_valid"] or not validate_report["warnings"]
+                                and not inspect_report.get("warnings") and not inspect_report.get("errors")))
+        scores = scenario_scores(scenario, issues, checks, expectation_met)
         commands = [
             {
                 "command": (
@@ -991,7 +1040,7 @@ def run_evidence_benchmark_scenario(
             "expected_valid": scenario["expected_valid"],
             "expected_issue_codes": list(scenario["expected_issue_codes"]),
             "expectation_met": expectation_met,
-            "validation_caught": bool(validation_error_codes),
+            "validation_caught": expectation_met and not scenario["expected_valid"],
             "status": "passed" if expectation_met else "failed",
             "validate": {
                 "status": validate_report["status"],
@@ -1062,7 +1111,6 @@ def build_evidence_benchmark(
             errors.append({"code": "benchmark_scenario_failed", "message": str(exc), "scenario": str(scenario["id"])})
 
     invalid_scenarios = [scenario for scenario in scenarios if not scenario.get("expected_valid")]
-    invalid_caught = [scenario for scenario in invalid_scenarios if scenario.get("detected_issues")]
     validation_caught = [scenario for scenario in invalid_scenarios if scenario.get("validation_caught")]
     clean_warnings = sum(
         len(scenario.get("validate", {}).get("warning_codes", [])) + len(scenario.get("inspect", {}).get("warning_codes", []))
@@ -1099,7 +1147,7 @@ def build_evidence_benchmark(
         "scenario_ids": [str(scenario["id"]) for scenario in scenarios],
         "summary": {
             "invalid_scenarios": len(invalid_scenarios),
-            "invalid_advancement_caught": len(invalid_caught),
+            "invalid_advancement_caught": len(validation_caught),
             "invalid_advancement_caught_by_validation": len(validation_caught),
             "evidence_completeness_score": evidence_score,
             "evidence_completeness_max": evidence_max,
@@ -1113,7 +1161,7 @@ def build_evidence_benchmark(
         },
         "metrics": {
             "invalid_advancement_caught": {
-                "score": len(invalid_caught),
+                "score": len(validation_caught),
                 "max": len(invalid_scenarios),
                 "validation_caught": len(validation_caught),
             },
@@ -1239,13 +1287,13 @@ def find_automation_id(forms: Dict[str, Optional[str]], warnings: List[Dict[str,
     if directory:
         preferred.append(f"{directory}-delivery")
     for candidate in preferred:
-        if (AUTOMATIONS_DIR / candidate / "automation.toml").exists():
+        if (_runner_root() / candidate / "automation.toml").exists():
             return candidate
 
     matches: List[str] = []
-    if AUTOMATIONS_DIR.exists():
+    if _runner_root().exists():
         needles = [item for item in (dash, directory) if item]
-        for toml in AUTOMATIONS_DIR.glob("*/automation.toml"):
+        for toml in _runner_root().glob("*/automation.toml"):
             try:
                 text = toml.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -1529,7 +1577,7 @@ def normalize_branch_line(line: str) -> str:
     return stripped
 
 
-def inspect(args: argparse.Namespace) -> Dict[str, Any]:
+def inspect(args: argparse.Namespace, *, runner_root: Optional[Path] = None) -> Dict[str, Any]:
     repo_root = Path(args.repo_root).expanduser().resolve()
     metadata_file = getattr(args, "capabilities_file", None)
     host_capabilities = load_json_object(Path(metadata_file)) if metadata_file else None
@@ -1538,8 +1586,13 @@ def inspect(args: argparse.Namespace) -> Dict[str, Any]:
 
     warnings: List[Dict[str, str]] = []
     forms = slug_forms(args.roadmap_slug)
-    automation_id = args.automation_id
-    if not automation_id:
+    context = getattr(args, "context", "interactive")
+    state_file, state = None, None
+    if args.roadmap_slug:
+        state_file, state = load_state_from_candidates(repo_root, forms, warnings)
+    binding = runner_binding(state or {})
+    automation_id = inspection_runner(state or {}, args.automation_id, context)
+    if not automation_id and binding is None and context != "ci":
         automation_id = find_automation_id(forms, warnings)
 
     automation_status = None
@@ -1551,10 +1604,10 @@ def inspect(args: argparse.Namespace) -> Dict[str, Any]:
     hard_stop_guard = False
     state_resolved_roadmap_prompt = False
     if automation_id:
-        automation_toml = AUTOMATIONS_DIR / automation_id / "automation.toml"
-        if not automation_toml.exists():
+        automation_toml = (runner_root or _runner_root()) / automation_id / "automation.toml"
+        if not automation_toml.exists() and "runner_binding" not in (state or {}):
             add_warning(warnings, "missing_automation_config", f"Automation config does not exist: {automation_toml}")
-        else:
+        elif automation_toml.exists():
             automation_data = parse_minimal_toml(automation_toml)
             automation_status = automation_data.get("status")
             automation_prompt = str(automation_data.get("prompt") or "")
@@ -1582,10 +1635,13 @@ def inspect(args: argparse.Namespace) -> Dict[str, Any]:
         if match:
             forms = slug_forms(match.group(1))
 
-    state_file = None
-    state = None
-    if forms["dir"] or forms["dash"]:
+    if not args.roadmap_slug and (forms["dir"] or forms["dash"]):
         state_file, state = load_state_from_candidates(repo_root, forms, warnings)
+        binding = runner_binding(state or {})
+        if inspection_runner(state or {}, automation_id, context) is None:
+            automation_status, automation_toml, automation_data = None, None, {}
+    if binding == "ambiguous":
+        add_warning(warnings, "ambiguous_binding", "Resolve runner ownership explicitly before delivery.")
 
     state_slug = state.get("roadmap_slug") if state else None
     if args.roadmap_slug and state_slug:
@@ -1718,7 +1774,7 @@ def inspect(args: argparse.Namespace) -> Dict[str, Any]:
     )
     completion_pause_decision = approval_decision_for_pause_context(approval_policy or {}, "completion")
     completion_pause_required = all_phases_complete and completion_pause_decision.get("decision") == "allowed" and str(automation_status).upper() == "ACTIVE"
-    automation_should_be_paused = all_phases_complete and completion_pause_decision.get("decision") == "allowed" and str(automation_status).upper() != "PAUSED"
+    automation_should_be_paused = binding != "manual" and all_phases_complete and completion_pause_decision.get("decision") == "allowed" and str(automation_status).upper() != "PAUSED"
     pause_status = {
         "automation_status": automation_status,
         "completion_pause_required": completion_pause_required,
@@ -1740,7 +1796,32 @@ def inspect(args: argparse.Namespace) -> Dict[str, Any]:
         if model_policy and model_policy.get(key):
             control_state[key] = model_policy[key]
     control_plan = control_plan_for_readback(control_state, approval_policy, automation_data, repo_root, automation_id, state_file=state_file, host_capabilities=host_capabilities)
+    from .validation import delivery_facts, validate_terminal_closeout
+    terminal = validate_terminal_closeout(state or {}, automation_status, warnings)
+    facts = delivery_facts(repo_root, state or {}, terminal)
+    if state_file and state and state.get("last_delivered_phase"):
+        from .validation import validate_review_records
+        review = state.get("last_review") or {}
+        ref = review.get("file") if isinstance(review, dict) else None
+        file = repo_root / ref if isinstance(ref, str) else None
+        if not file or file.is_symlink() or not file.is_file():
+            add_warning(warnings, "review_artifact_missing", "Required phase review is missing.")
+        validate_review_records(repo_root, state_file, state, all_phases_complete, warnings, [], relocated=False)
+    saved = (state or {}).get("automation")
+    configured = (state or {}).get("configured_automation_status") or (saved.get("status") if isinstance(saved, dict) else None)
+    if (configured and automation_status and configured != automation_status
+            and control_plan["action"] != "reconcile_activation" and not activation_reconciliation.get("available")):
+        add_warning(warnings, "automation_status_mismatch", "Recorded runner status differs from readback.")
+    if terminal["scheduler_pause_confirmed"]:
+        automation_should_be_paused = pause_status["automation_should_be_paused"] = False
     return {
+        "delivery_facts": facts,
+        "terminal_closeout": terminal,
+        "delivery_profile": (state or {}).get("delivery_profile", "strict"),
+        "runner_binding": binding,
+        "invocation_context": context,
+        "observed_host_status": host_observation(automation_data),
+        "desired_runner_status": (state or {}).get("desired_runner_status"),
         "automation_id": automation_id,
         "automation_status": automation_status,
         "automation_toml": str(automation_toml) if automation_toml else None,
@@ -1808,6 +1889,7 @@ def inspect(args: argparse.Namespace) -> Dict[str, Any]:
         "final_deep_review_prompt_prepared": final_deep_review["prompt_prepared"],
         "final_deep_review_waived": final_deep_review["waived"],
         "current_branch": current_branch,
+        "expected_branch": state_branch,
         "matching_branches": matching_branches,
         "worktree_dirty": worktree_dirty,
         "deep_review_prompt_exists": final_deep_review["prompt_exists"],
@@ -2040,9 +2122,9 @@ def preflight_find_automation_toml(args: argparse.Namespace, forms: Dict[str, Op
 
     candidates: List[Path] = []
     if args.automation_id:
-        candidates.append(AUTOMATIONS_DIR / args.automation_id / "automation.toml")
+        candidates.append(_runner_root() / args.automation_id / "automation.toml")
     for slug in preflight_unique([item for item in (forms.get("dash"), forms.get("dir")) if item]):
-        candidates.append(AUTOMATIONS_DIR / f"{slug}-delivery" / "automation.toml")
+        candidates.append(_runner_root() / f"{slug}-delivery" / "automation.toml")
 
     for candidate in unique_paths(candidates):
         if candidate.exists():
@@ -2194,21 +2276,91 @@ def preflight_detect_env_vars(body: str) -> List[str]:
     return sorted(names)
 
 
+def preflight_sections(body: str) -> Tuple[str, str]:
+    """Keep dependency declarations separate from examples and prose."""
+    active, declarations = [], []
+    section = ""
+    excluded_level = None
+    fence = None
+    for line in body.splitlines():
+        stripped = line.strip()
+        heading = re.match(r"^(#{2,6})\s+(.+?)\s*#*\s*$", stripped) if not fence else None
+        if heading:
+            level = len(heading[1])
+            if excluded_level and level > excluded_level:
+                continue
+            section = heading[2].casefold().replace("-", " ").rstrip(":")
+            excluded_level = level if section.startswith((
+                "non goal", "example", "prohibition", "out of scope", "stop condition", "objective",
+                "acceptance criteria", "owned files", "recovery and handoff")) else None
+            continue
+        marker = re.match(r"^(\x60{3,}|~{3,})", stripped)
+        if marker:
+            if not fence:
+                fence = marker[1]
+            elif re.fullmatch(fence[0] + "{" + str(len(fence)) + ",}", stripped):
+                fence = None
+            if not excluded_level:
+                active.append("\x60\x60\x60")
+            continue
+        if excluded_level or stripped.startswith((">", "#")):
+            continue
+        request = re.sub(r"^(?:[-*+]|\d+\.)\s+", "", stripped).strip()
+        if not fence:
+            # Negation applies to the clause, not a preceding affirmative operation.
+            parts = re.split(r"(?i);|[.!?]\s+|\s+(?:but|then)\s+|,\s+(?=\x60?(?:run|push|git|publish|promote|gh|npm)\b)", request)
+            clauses = []
+            for part in parts:
+                # A modifier may end before another action ("without force and
+                # promote ...", "avoid downtime by running ...").
+                part = re.sub(r"(?i)\b(?:without|avoid)\b[^,;]*?\s+by\s+(?:running|using|executing)\s+", " ", part)
+                part = re.sub(r"(?i)\b(?:without|avoid)\s+(?:using\s+)?(?:force|--force|force[ -]pushing)\s+and\s+",
+                              " ", part)
+                positive = re.split(r"(?i)\b(?:do not|don't|never|must not|shall not|without|avoid|prohibited|example only)\b|^\s*no\b",
+                                    part, maxsplit=1)[0].strip()
+                if positive:
+                    clauses.append(positive)
+            if not clauses:
+                continue
+            request = " ".join(clauses)
+            line = request
+        active.append(line)
+        if section:
+            declarations.append(request.split(" #", 1)[0])
+    return "\n".join(active), "\n".join(declarations)
+
+
 def preflight_detect_operations(body: str) -> List[str]:
-    lower = body.lower()
+    text = re.sub(r"[ \t]+", " ", body.replace("\x60", "").replace("\\\n", " "))
+    lower = text.lower()
     operations: List[str] = []
     checks: Sequence[Tuple[str, Sequence[str]]] = (
         ("commit_delivered_phase_locally", ("git commit", "local commit", "commit changes", "commit delivered")),
-        ("push_current_phase_branch", ("git push", "push current branch", "push branch", "push to github", "publish branch")),
+        ("push_current_phase_branch", ("push current branch", "push branch", "push to github", "publish branch")),
         ("retarget_saved_automation", ("retarget", "saved automation config", "automation config", "runner configuration", "model/reasoning", "reasoning effort")),
         ("pause_saved_automation", ("pause automation", "pause saved", "pause runner", "status-only pause")),
         ("sync_installed_skill", ("sync installed skill", "installed skill sync", "install global", "global package", "installed plugin sync")),
-        ("publish_release_or_package", ("publish release", "package registry", "marketplace submission", "release registry")),
+        ("publish_release_or_package", ("publish release", "package registry", "marketplace submission", "release registry",
+                                        "gh release create", "twine upload", "npm publish", "pnpm publish", "yarn publish")),
         ("promote_to_main", ("promote to main", "merge to main", "merge into main", "main promotion")),
         ("destructive_git", ("reset --hard", "force push", "delete branch", "delete tag", "rewrite history")),
         ("change_repository_security_or_billing", ("billing", "repository security", "repository permission", "repo permission", "branch protection", "repository visibility", "secret setting")),
         ("destructive_filesystem_outside_phase_scope", ("rm -rf", "delete files outside", "remove files outside", "outside phase scope", "outside owned files")),
     )
+    for raw in text.splitlines():
+        line = raw.lower()
+        for push in re.finditer(r"\bgit push\b(.*?)(?=\bgit push\b|[;&|]|$)", line):
+            forced = re.search(r"\s(?:--force\b|-[a-z]*f[a-z]*\b|\+\S+)", push[1])
+            operations.append("force_push" if forced else "push_current_phase_branch")
+        if re.search(r"\bgit\s+(?:clean\s+-\w*[dfx]|restore\b|checkout\s+--\s|push\s+(?:--delete|-d)\b|branch\s+-d\b|tag\s+-d\b)", line):
+            operations.append("destructive_git")
+        if re.search(r"\bgit\s+(?:merge|rebase)\b", line):
+            operations.append("promote_to_main")
+        if re.fullmatch(r"[a-z]+(?:_[a-z]+)+", raw.strip()):
+            operations.append(line.strip())  # Unknown operations fail closed.
+    for name in APPROVAL_OPERATION_NAMES:
+        if re.search(rf"\b{re.escape(name)}\b", lower):
+            operations.append(name)
     for operation, needles in checks:
         if any(needle in lower for needle in needles):
             operations.append(operation)
@@ -2400,6 +2552,7 @@ def preflight_analyze_phase(
     host_capabilities: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     body = str(phase.get("body") or "")
+    body, declarations = preflight_sections(body)
     commands = preflight_unique([*preflight_code_fence_commands(body), *preflight_backtick_commands(body)])
     checked_env: List[Dict[str, Any]] = []
     result = {
@@ -2461,10 +2614,16 @@ def preflight_analyze_phase(
                 )
             )
 
-    for operation in preflight_detect_operations(body):
-        preflight_add_approval_issue(result, approval_policy, operation, "phase text")
+    declared = preflight_detect_operations(declarations)
+    for operation in declared:
+        preflight_add_approval_issue(result, approval_policy, operation, "declared operation or verification")
+    if set(preflight_detect_operations(body)) - set(declared):
+        preflight_append_issue(result, preflight_finding(
+            "ambiguous_operations", "blocker", "Free-form text mentions an operation.",
+            "Specify intended actions under Required Operations or Required Verification."))
 
-    if str(phase.get("key")) == "finalization":
+    manual = runner_binding(state) == "manual"
+    if str(phase.get("key")) == "finalization" and not manual:
         preflight_add_pause_approval_issue(result, approval_policy, "completion")
 
     if phase_model_policy:
@@ -2489,7 +2648,7 @@ def preflight_analyze_phase(
                 and not reasoning_effort_satisfies(configured_reasoning, target["reasoning_effort"])
             )
             readback_missing = bool((target.get("model") and not configured_model) or (target.get("reasoning_effort") and not configured_reasoning))
-            if readback_missing:
+            if readback_missing and not manual:
                 preflight_append_issue(
                     result,
                     preflight_finding(
@@ -2620,7 +2779,17 @@ def preflight_build_report(args: argparse.Namespace) -> Dict[str, Any]:
             )
         )
 
-    automation_toml = preflight_find_automation_toml(args, forms)
+    if "runner_binding" in state:
+        try:
+            selected = inspection_runner(state, args.automation_id, "interactive")
+            automation_toml = automation_config_path(selected, root=_runner_root()) if selected else None
+            if selected and args.automation_config:
+                automation_toml = Path(args.automation_config).expanduser().resolve()
+        except RunnerError as exc:
+            automation_toml = None
+            errors.append(preflight_finding(exc.code, "blocker", str(exc)))
+    else:
+        automation_toml = preflight_find_automation_toml(args, forms)
     automation_data = preflight_load_automation_data(automation_toml, errors)
     control_plan = control_plan_for_readback(state, approval_policy, automation_data,
                                              repo_root, args.automation_id, state_file=state_file, host_capabilities=host_capabilities)
@@ -2861,9 +3030,9 @@ def retarget_find_automation_dir(repo_root: Path, forms: Dict[str, str]) -> Opti
 def retarget_find_automation_toml(automation_id: Optional[str], forms: Dict[str, str]) -> Optional[Path]:
     candidates: List[Path] = []
     if automation_id:
-        candidates.append(AUTOMATIONS_DIR / automation_id / "automation.toml")
+        candidates.append(_runner_root() / automation_id / "automation.toml")
     candidates.extend(
-        AUTOMATIONS_DIR / f"{slug}-delivery" / "automation.toml"
+        _runner_root() / f"{slug}-delivery" / "automation.toml"
         for slug in retarget_unique([forms["dash"], forms["dir"]])
     )
     for candidate in unique_paths(candidates):
@@ -2927,14 +3096,51 @@ def retarget_build_plan(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[
     approval_policy = read_approval_policy(repo_root, state_path, state)
     errors.extend(str(item) for item in approval_policy.get("errors", []))
 
-    automation_toml = retarget_find_automation_toml(args.automation_id, forms)
+    binding = runner_binding(state)
+    snapshot_path = getattr(args, "runner_snapshot", None)
+    snapshot = None
+    if snapshot_path:
+        automation_toml = None
+    elif "runner_binding" in state:
+        try:
+            selected = inspection_runner(state, args.automation_id, "interactive")
+            path = automation_config_path(selected, root=_runner_root()) if selected else None
+            automation_toml = path if path and path.is_file() else None
+        except RunnerError as exc:
+            errors.append(str(exc))
+            automation_toml = None
+    else:
+        automation_toml = retarget_find_automation_toml(args.automation_id, forms)
     try:
-        automation_data = parse_minimal_toml(automation_toml) if automation_toml else {}
-    except (ValueError, OSError) as exc:
+        if snapshot_path:
+            selected = inspection_runner(state, args.automation_id, "scheduled")
+            intent = state.get("automation") or {}
+            if (binding != "bound_scheduled" or intent.get("cwd") != str(repo_root)
+                    or not intent.get("project_id") or not intent.get("execution_environment")):
+                raise RunnerError("identity_mismatch", "Require the original bound project for readback.")
+            snapshot = load_json_object(Path(snapshot_path))
+            automation_data = validate_runner_snapshot(snapshot, {
+                "id": selected, "cwds": [str(repo_root)], "execution_environment": intent["execution_environment"],
+                "target": {"type": "project", "project_id": intent["project_id"]}})
+            if (snapshot.get("evidence_kind") != "confirmed_by_host"
+                    or snapshot["revision"] != args.expected_revision
+                    or automation_data["status"] != "ACTIVE"
+                    or not isinstance(automation_data.get("prompt"), str)
+                    or (snapshot["revision"] == (state.get("observed_host_status") or {}).get("revision")
+                        and binding_fingerprints(automation_data)["settings_sha256"] != intent.get("settings_sha256"))
+                    or retarget_settings_digest(automation_data) != intent.get("retarget_settings_sha256")):
+                raise RunnerError("stale_revision", "Verify revision, activation and unchanged non-model settings.")
+        else:
+            automation_data = parse_minimal_toml(automation_toml) if automation_toml else {}
+    except (ValueError, OSError, RuntimeError) as exc:
         errors.append(f"Runner readback unavailable: {exc}")
         automation_data = {}
     control_plan = control_plan_for_readback(state, approval_policy, automation_data,
                                              repo_root, args.automation_id, state_file=state_path, host_capabilities=metadata)
+    if (control_plan["stage"] in {"intentional_activation", "blocked_remediation"}
+            or control_plan["reason_code"] in {"runner_paused", "runner_identity_mismatch", "runner_prompt_mismatch"}
+            or binding in {"pending_setup", "ambiguous"}):
+        errors.append("Reconcile the current activation or blocker before handing off the next target.")
     if control_plan["stage"] == "terminal_reconciliation":
         # No ordinary roadmap/model inputs or next-phase updates in terminal scope.
         plan = {"repo_root": str(repo_root), "roadmap_slug": args.roadmap_slug,
@@ -3005,8 +3211,9 @@ def retarget_build_plan(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[
     reasoning_over_required = reasoning_effort_exceeds(configured_reasoning, target["reasoning_effort"])
     support = configured_host_support(configured_model, configured_reasoning, metadata)
     destination_support = configured_host_support(target.get("model"), configured_reasoning, metadata)
+    above_cap = reasoning_effort_exceeds(configured_reasoning, (adaptive_action.get("resolution") or {}).get("reasoning_cap"))
     reasoning_update_required = bool(target.get("reasoning_effort")
-                                     and (not reasoning_satisfied or destination_support["status"] == "unsupported"))
+                                     and (above_cap or not reasoning_satisfied or destination_support["status"] == "unsupported"))
     update_required = model_update_required or reasoning_update_required
     retarget_decision = approval_policy["operation_decisions"]["retarget_saved_automation"]
 
@@ -3021,13 +3228,18 @@ def retarget_build_plan(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[
             next_action = "record a blocker because approval policy forbids automation retarget"
         else:
             next_action = "request an approved automation model/reasoning update, read back config, then stop"
-    if not automation_toml:
+    if binding == "manual":
+        retarget_status = "not_applicable"
+        update_required = model_update_required = reasoning_update_required = False
+        next_action = "Check the next phase target against the interactive caller."
+    elif not automation_toml and snapshot is None:
         retarget_status = "automation_config_missing"
         next_action = "stop for automation config readback before advancing"
     if args.simulate_update_failure:
         retarget_status = "failed"
         next_action = "write a retarget-failed alert, keep or set state blocked, and do not start the next phase"
 
+    verified = bool(snapshot and not errors and retarget_status == "not_needed")
     plan = {
         "repo_root": str(repo_root),
         "roadmap_slug": args.roadmap_slug,
@@ -3061,7 +3273,9 @@ def retarget_build_plan(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[
             "approval_required": bool(update_required and retarget_decision["decision"] != "allowed"),
             "approval_decision": retarget_decision,
             "simulated_failure": args.simulate_update_failure,
-            "readback_required": True,
+            "readback_required": binding != "manual" and not verified,
+            "verified_revision": snapshot["revision"] if verified else None,
+            "effective_reasoning_effort": target["reasoning_effort"] if reasoning_update_required else configured_reasoning,
         },
         "state_updates": {
             "current_phase": next_phase,
@@ -3083,6 +3297,15 @@ def retarget_build_plan(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[
         "next_action": next_action,
         "errors": errors,
     }
+    if verified:
+        observation = host_observation(automation_data, snapshot)
+        plan["state_updates"].update(
+            observed_host_status=observation,
+            automation={**intent, **binding_fingerprints(automation_data), "readback_at": observation["observed_at"]},
+        )
+    elif state.get("runner_binding") == "bound_scheduled":
+        # Local configuration, proposals and failed readbacks cannot advance a binding.
+        plan["state_updates"] = {}
     if errors:
         plan["retarget"].update(status="invalid_policy", update_required=False, approval_required=False)
         plan["state_updates"] = {}
@@ -3120,10 +3343,14 @@ def retarget_main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--automation-id")
     parser.add_argument("--delivered-phase", help="Delivered numbered phase to plan from, for dry-runs or review gates.")
     parser.add_argument("--simulate-update-failure", help="Return the retarget failure path without mutating files.")
+    parser.add_argument("--runner-snapshot", help="Fresh full scheduler readback for a bound project.")
+    parser.add_argument("--expected-revision", help="Independently observed host revision.")
     parser.add_argument("--capabilities-file", help="Explicit trusted adapter/operator model metadata JSON; never inferred.")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
+    if bool(args.runner_snapshot) != bool(args.expected_revision):
+        parser.error("Supply --runner-snapshot and --expected-revision together.")
     plan, errors = retarget_build_plan(args)
     if args.json:
         print(json.dumps(plan, indent=2, sort_keys=True))

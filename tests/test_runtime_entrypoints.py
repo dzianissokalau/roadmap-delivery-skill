@@ -29,6 +29,39 @@ def semantic(plan):
     return {key: plan.get(key) for key in SEMANTIC_KEYS}
 
 
+class PortableDiscoveryTests(unittest.TestCase):
+    def test_roadmap_references_across_hosts(self):
+        from roadmap_delivery.paths import extract_roadmap_references
+        linux = Path("/") / "home" / "demo" / "with spaces" / "main_roadmap.md"
+        prompt = (f'Use "{linux}" or /opt/team/roadmaps/a_roadmap.md '
+                  r'and C:\work\roadmaps\b_roadmap.md or "D:/other team/c_roadmap.md". '
+                  r'Also \\server\team\roadmap.md and roadmaps\local_roadmap.md. '
+                  r'Ignore /tmp/notes.md and https://example.invalid/roadmaps/web_roadmap.md.')
+        refs = extract_roadmap_references(prompt, Path("/repo"), require_roadmap_suffix=True)
+        self.assertEqual(refs, list(map(Path, [
+            linux, "/opt/team/roadmaps/a_roadmap.md",
+            "C:/work/roadmaps/b_roadmap.md", "D:/other team/c_roadmap.md",
+            "//server/team/roadmap.md", "/repo/roadmaps/local_roadmap.md",
+        ])))
+
+    def test_source_shim_delegates_and_never_walks_ancestor_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            (parent / "VERSION").write_text("90.0.0")
+            repo = parent / "child"
+            for file in ("roadmap_delivery/__init__.py", "src/roadmap_delivery/__init__.py",
+                         "src/roadmap_delivery/_resources/VERSION"):
+                (repo / file).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / file, repo / file)
+            probe = [sys.executable, "-S", "-c", "import roadmap_delivery; print(roadmap_delivery.__version__)"]
+            self.assertEqual(subprocess.check_output(probe, cwd=repo, text=True).strip(),
+                             (ROOT / "VERSION").read_text().strip())
+            (repo / "src/roadmap_delivery/_resources/VERSION").unlink()
+            proc = subprocess.run(probe, cwd=repo, capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("Reinstall", proc.stderr)
+
+
 class RuntimeEntrypointTests(unittest.TestCase):
     def setUp(self):
         self.storage = tempfile.TemporaryDirectory(prefix="runtime-entrypoints-")

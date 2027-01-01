@@ -2,6 +2,29 @@
 
 All notable local framework release changes are recorded here.
 
+## 0.4.0 - Local candidate
+
+- Bind scheduled wizard output to verified runner and project identity. Keep
+  manual and offline inspection usable without scheduler access.
+- Validate setup before writing. Share review parsing and track one outcome per
+  attempt. Recover interrupted activation and preserve the original blocker.
+- Separate phase acceptance, final review, host pause evidence and promotion.
+- Preserve verified runner settings across model and prompt changes. Check
+  protected operations throughout actionable phase sections.
+- Verify earlier phase reviews after lifecycle renames and require complete
+  acceptance after interrupted or incremental work.
+- Detect roadmaps across path formats. Scope Claude hooks to local delivery
+  state and discover Python without requiring a specific executable name.
+
+### Compatibility Notes
+
+Explicit verification checks now require a zero exit code and a local log
+with its SHA-256 digest. Legacy output-only final records remain supported.
+
+The installation range is Python 3.11 through 3.14 on POSIX. Only CPython
+3.12.16 on macOS arm64 is qualified offline. See the
+[0.4.0 notes](docs/release-notes-0.4.0.md) before upgrading.
+
 ## 0.3.1 - Local candidate
 
 - Use the committed demo for CI and synthetic projects for regression tests.

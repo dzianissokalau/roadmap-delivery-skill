@@ -21,6 +21,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 class ApprovalPolicyTests(unittest.TestCase):
     maxDiff = None
 
+    def test_policy_extensions_cannot_masquerade_as_decisions(self):
+        schema = json.loads((REPO_ROOT / "schemas/approval_policy.schema.json").read_text())
+        policy = default_approval_policy()
+        for extra, valid in (({"pause_automation_on_stal": False}, False),
+                             ({"metadata": {"local_note": "owner"}}, True),
+                             ({"operator_note": "legacy note"}, True), ({"metadata": []}, False)):
+            proposed = {**policy, **extra}
+            self.assertEqual(not validate_approval_policy(proposed), valid)
+            self.assertEqual(not validate_json_schema(proposed, schema), valid)
+
     def test_standard_modes_expose_expected_operations(self):
         conservative = approved_operations_for_mode("conservative")
         delegated_local = approved_operations_for_mode("delegated_local")

@@ -6,10 +6,12 @@ explicit local script modes; normal repository validation remains offline.
 
 ## Default Mode
 
-Mandatory behavioral acceptance runs on Python 3.12 in CI and release checks:
+The CI definition targets Linux and macOS with Python 3.11 through 3.14.
+Release checks use Python 3.12. Only macOS arm64 with CPython 3.12.16
+has offline qualification evidence. Run the mandatory suite locally with
 
 ```bash
-python3 -m unittest tests.test_runtime_scenarios tests.test_portable_install tests.test_terminal_closeout tests.test_runtime_migrations tests.test_host_smoke -v
+python3 -m unittest tests.test_runtime_scenarios tests.test_portable_install tests.test_terminal_closeout tests.test_runtime_migrations tests.test_host_smoke tests.test_claude_hooks tests.test_runtime_entrypoints tests.test_baseline_regressions tests.test_release_builder tests.test_quality_gates -v
 ```
 
 The scenario harness extracts locally built Codex and Claude releases and loads
@@ -139,13 +141,13 @@ python3 scripts/host_smoke.py --host claude --isolated-home --json
 ```
 
 The harness validates the generated `dist/claude/` package layout, parses the
-plugin manifest, stages the plugin under a temporary `CLAUDE_PLUGIN_DIR`, runs
+plugin manifest, stages the plugin in a temporary directory, runs
 file-backed demo roadmap validation with temporary automation readback, and
 verifies that the generated hook guard asks before destructive git commands.
 It does not install or sync an active Claude plugin.
 
-When a `claude` binary is available, the harness runs `claude --help` with the
-temporary plugin directory. When the binary is missing, the live binary check is
+When a `claude` binary is available, the harness passes the staged plugin root
+to `claude --plugin-dir <plugin-root> --help`. This checks binary availability only. When the binary is missing, the live binary check is
 reported as `skipped` while the offline package checks can still pass. Hook
 checks are guardrails and reminders; they are not complete DLP, permission
 enforcement, or marketplace certification.
@@ -203,3 +205,36 @@ CI and live host smoke checks cannot prove:
 The authoritative support boundary remains the repository source, schemas,
 host capability metadata, approval policy, validation output, and review
 evidence.
+
+## Disposable scheduler pilot
+
+**Live status remains untested.** The owner must review this protocol and
+approve the exact build, disposable projects, identities, scheduler,
+15-minute cadence, start and end times, finite token budget and hard
+three-run ceiling per trial. Request a separate operator-run pilot when an
+approved environment becomes available. Keep production runners, public
+repositories, secrets and real user data out of both trials.
+
+1. Create a fresh synthetic repository and isolated host home for each
+   trial. Save the exact candidate digest and sanitized runner settings.
+   Run the hourly wizard with the approved pilot cadence configured at the
+   host. Verify the generated prompt and binding against fresh scheduler
+   readback. Keep the generated project unchanged between public CLI steps.
+2. For completion, finish the sole scope phase through verified work and an
+   independent phase review. Enter finalization while final review remains
+   pending. Expect a single alert, one status-only update and fresh PAUSED
+   evidence. Compare all other settings to the original snapshot.
+3. For the stall trial, record two different unsuccessful run IDs against
+   the same unresolved cause. Confirm no pause at one and a single alert
+   and status-only pause at two. Check the original cause and counters.
+4. For each trial observe the scheduler through one additional due time.
+   Record any extra wake, repeat alert, counter change or repeated dispatch.
+   Respect the three-run cap including unexpected wakes. Stop early on a
+   changed identity, a limit, a failure or uncertain effects. The operator
+   should secure the disposable schedule and reconcile the original intent
+   before any retry.
+5. Keep a redacted receipt with build, host, dates, trial, actual run count,
+   settings comparison, receipt source and revision, extra due-time result,
+   budget use and unresolved findings. An acknowledgement or operator
+   observation leaves scheduler confirmation open. Investigate any failure
+   before claiming support. Carry unverified host behavior to E3.

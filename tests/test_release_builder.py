@@ -133,6 +133,8 @@ class ReleaseBuilderTests(unittest.TestCase):
             )
 
             manifest = json.loads((output_dir / f"roadmap-delivery-{VERSION}-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["compatibility"]["requires_python"], ">=3.11,<3.15")
+            self.assertEqual(manifest["compatibility"]["qualified_pairs"], ["macOS arm64 CPython 3.12.16"])
             self.assertEqual(manifest["compatibility"]["supported_host_packages"], ["codex", "claude"])
             self.assertEqual(manifest["compatibility"]["claude_plugin_path"], "dist/claude")
 

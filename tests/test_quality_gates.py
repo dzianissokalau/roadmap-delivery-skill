@@ -102,11 +102,32 @@ class QualityGateTests(unittest.TestCase):
     def test_contributor_route_and_project_links(self):
         project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
         self.assertEqual(project["version"], VERSION)
-        self.assertEqual(project["requires-python"], ">=3.12,<3.13")
+        self.assertEqual(project["requires-python"], ">=3.11,<3.15")
+        import json
+        for package in ("src", "skill/roadmap-delivery-skill/runtime", "dist/claude/skills/roadmap-delivery-skill/runtime"):
+            manifest = json.loads((REPO_ROOT / package / "roadmap_delivery/_resources/runtime-manifest.json").read_text())
+            self.assertEqual(manifest["python"], project["requires-python"])
+            self.assertEqual(manifest["version"], VERSION)
+        for host in ("codex", "claude"):
+            capabilities = (REPO_ROOT / f"host-capabilities/{host}.yaml").read_text()
+            self.assertIn(f"candidate_version: {VERSION}", capabilities)
+            self.assertIn('python: ">=3.11,<3.15"', capabilities)
+            self.assertIn("qualified_pair: macOS_arm64_CPython_3.12.16_only", capabilities)
         self.assertEqual(project["license"], {"file": "LICENSE"})
         repo = project["urls"]["Repository"]
         self.assertEqual(repo, "https://github.com/dzianissokalau/roadmap-delivery-skill")
         guide = (REPO_ROOT / "CONTRIBUTING.md").read_text()
+        self.assertIn("All six historical regression cases must pass", guide)
+        self.assertNotIn("known expected failures", guide)
+        for name in ("installing-claude.md", "installing-codex.md", "host-smoke-checks.md", "release-process.md"):
+            document = (REPO_ROOT / "docs" / name).read_text()
+            self.assertIn("CPython 3.12.16", document)
+            self.assertNotIn(">=3.12,<3.13", document)
+            if name.startswith("installing-"):
+                self.assertIn(f"-{VERSION}.tar.gz", document)
+            if name in ("installing-claude.md", "host-smoke-checks.md"):
+                self.assertIn("--plugin-dir", document)
+                self.assertNotIn("CLAUDE_PLUGIN_DIR", document)
         self.assertIn("git clone " + repo + ".git", guide)
         self.assertIn("python3.12 -m unittest tests.test_quality_gates -v", guide)
         self.assertIn("git status --short", guide)

@@ -10,6 +10,7 @@ Roadmap: `roadmaps/<roadmap-file>.md`
 Roadmap slug: `<roadmap-slug>`
 State file: `automation/<roadmap-slug>/delivery_state.json`
 Delivery log: `automation/<roadmap-slug>/delivery_log.md`
+Review state: `automation/<roadmap-slug>/review_fix_state.json`
 Review directory: `automation/<roadmap-slug>/reviews`
 Policy file: `automation/<roadmap-slug>/phase_model_policy.json`
 Approval policy file: `automation/<roadmap-slug>/approval_policy.json`

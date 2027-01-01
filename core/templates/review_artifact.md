@@ -10,6 +10,7 @@ Roadmap: `roadmaps/<roadmap-file>.md`
 Phase: Phase N - Name
 Branch: `<phase-branch>`
 Reviewer context: <fresh-context-or-same-context-limitation>
+Provenance: unknown
 
 ## Findings
 
@@ -33,7 +34,11 @@ Reviewer context: <fresh-context-or-same-context-limitation>
 
 ## Verdict
 
-delivered | needs-fix | blocked
+blocked
 ```
 
-The final verdict value must be exact lowercase text.
+Set the final verdict to one lowercase value, `delivered`, `needs-fix` or `blocked`. Replace the example after verification.
+Replace `unknown` with the exact provenance token from the verifier. Lite accepts `self_review` or
+`human_review`; Strict accepts `separate_agent`, `fresh_context_dispatched`,
+`human_review` or `human_waiver`. Context is explanatory prose. A label does
+not replace the required independent receipt or scoped human waiver.

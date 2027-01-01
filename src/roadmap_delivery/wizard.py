@@ -39,6 +39,9 @@ def build_wizard_plan(options: WizardOptions) -> Dict[str, Any]:
     report["force"] = options.force
     report["status"] = "planned" if not report.get("errors") else "error"
     report["setup_choices"] = {
+        "delivery_profile": report["delivery_profile"],
+        "runner_binding": report["runner_binding"],
+        "project_id": report["project_id"],
         "runtime_contract": report["preview"]["automation"]["runtime_contract"],
         "roadmap_slug": report["roadmap_slug"],
         "automation_id": report["automation_id"],
@@ -122,7 +125,7 @@ def _readback_summary(report: Dict[str, Any], *, keys: Sequence[str] = ()) -> Di
 def build_wizard_readback(report: Dict[str, Any]) -> Dict[str, Any]:
     repo_root = Path(str(report["repo_root"]))
     roadmap_slug = str(report["roadmap_slug"])
-    automation_id = str(report["automation_id"])
+    automation_id = None  # Local setup never requires a host lookup.
     validation_report = validate(repo_root, roadmap_slug, automation_id)
     inspection_report: Dict[str, Any]
     try:
@@ -177,6 +180,8 @@ def build_wizard_readback(report: Dict[str, Any]) -> Dict[str, Any]:
 
 def apply_wizard_plan(report: Dict[str, Any]) -> None:
     apply_scaffold_plan(report)
+    if report.get("errors"):
+        return
     report["readback"] = build_wizard_readback(report)
     readback_errors = report["readback"]["validate"]["errors"] + report["readback"]["inspect"]["errors"]
     if readback_errors:
@@ -218,12 +223,16 @@ def options_from_values(
     pause_on_stall: Optional[bool],
     write: bool,
     force: bool = False,
+    project_id: Optional[str] = None,
+    host_capabilities: Optional[Dict[str, Any]] = None,
 ) -> WizardOptions:
     return WizardOptions(
         scaffold=ScaffoldOptions(
             repo_root=repo_root,
             roadmap_slug=roadmap_slug,
             automation_id=automation_id,
+            project_id=project_id,
+            host_capabilities=host_capabilities,
             roadmap_title=roadmap_title,
             roadmap_path=roadmap_path,
             initial_phase=initial_phase,

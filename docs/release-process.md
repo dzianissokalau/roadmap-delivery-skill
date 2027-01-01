@@ -5,8 +5,9 @@
 The builder consumes current files, including uncommitted changes. Record git
 HEAD, branch, explained worktree status, input hashes and artifact hashes in a
 repository-local evidence receipt outside the archives. A commit hash alone is
-insufficient when the candidate is dirty. Version 0.3.0 retires Python 3.9+
-in favor of `>=3.12,<3.13`; keep VERSION, pyproject, generated plugin/runtime
+insufficient when the candidate is dirty. Version 0.4.0 accepts `>=3.11,<3.15`.
+Only macOS arm64 with CPython 3.12.16 is qualified offline.
+Keep VERSION, pyproject, generated plugin/runtime
 metadata and current install examples consistent. Regenerate adapters before
 building. Keep historical release notes unchanged.
 
@@ -43,7 +44,7 @@ contains all of the following:
 
 | Evidence | Expected source |
 |---|---|
-| Release notes | `docs/release-notes-0.3.0.md` or the current versioned notes file; this is the source of truth for contents, limitations, verification, and publication boundaries |
+| Release notes | `docs/release-notes-0.4.0.md` or the current versioned notes file; this is the source of truth for contents, limitations, verification, and publication boundaries |
 | Changelog entry | `CHANGELOG.md` entry matching `VERSION` |
 | Release manifest | `dist/roadmap-delivery-<VERSION>-manifest.json` |
 | SHA-256 checksums | `dist/roadmap-delivery-<VERSION>-checksums.sha256` |

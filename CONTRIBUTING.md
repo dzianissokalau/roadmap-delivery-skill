@@ -4,6 +4,10 @@ You can fix a typo, improve an example or add a regression test with Git,
 Python 3.12 and a POSIX shell. No paid account, saved automation or historical
 run data is required. Use a normal Git checkout for the tests.
 
+The offline reference is macOS arm64 with CPython 3.12.16. The CI matrix
+covers intended checks for Python 3.11 through 3.14 on Linux and macOS.
+Only the [documented pair](docs/compatibility.md) has qualification evidence.
+
 ## First check
 
 If you already have the checkout, start at the virtual environment step.
@@ -37,9 +41,11 @@ python3.12 -m unittest discover -s tests -v
 git status --short
 ```
 
-Expect `roadmap-delivery 0.3.1` on this candidate. Only your intended changes
-should appear. The [release notes](docs/release-notes-0.3.1.md) identify six
-known expected failures and optional checks. Investigate any other failure.
+Expect `roadmap-delivery 0.4.0` on this candidate. Only your intended changes
+should appear. All six historical regression cases must pass. Investigate
+every failure and unexpected success. Optional binary help checks and the
+independent skill evaluation can be skipped when unavailable. See the
+[release notes](docs/release-notes-0.4.0.md) for qualification limits.
 
 ## Send a focused patch
 

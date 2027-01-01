@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "delivery_profile": "lite",
+  "runner_binding": "manual",
+  "desired_runner_status": null,
+  "observed_host_status": {
+    "status": "unknown",
+    "source": null,
+    "revision": null,
+    "observed_at": null,
+    "authoritative": false
+  },
+  "roadmap": "ROADMAP.md",
+  "roadmap_slug": "example",
+  "current_phase": "Phase 0 - Scope",
+  "status": "not_started",
+  "review_iterations": 0,
+  "max_review_iterations": 3,
+  "blocked_reason": null,
+  "run_count": 0,
+  "stalled_run_count": 0,
+  "max_stalled_runs": 2,
+  "all_phases_complete": false,
+  "updated_at": null
+}

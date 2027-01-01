@@ -10,7 +10,7 @@ from roadmap_delivery.approval import (
     APPROVAL_MODES, approval_decision_for_pause_context,
     default_approval_policy, execution_policy_report, read_approval_policy,
 )
-from roadmap_delivery.control import decide_control, RESULT_EXIT_CODES
+from roadmap_delivery.control import decide_control, RESULT_EXIT_CODES, runner_binding
 from roadmap_delivery.reports import generated_control_bridge
 
 
@@ -40,6 +40,51 @@ def phase_state(**changes):
 
 
 class RuntimeControlTests(unittest.TestCase):
+    def test_manual_activation_guidance_preserves_stall_counters(self):
+        from roadmap_delivery.policy import manual_activation_reconciliation
+        state = phase_state(status="blocked", blocked_reason="Runner status PAUSED vs ACTIVE",
+                            configured_automation_status="PLANNED", stalled_run_count=1)
+        result = manual_activation_reconciliation(state, "ACTIVE", {}, blocked_remediation_guard=True,
+                                                  hard_stop_guard=True, complete=False)
+        self.assertIn("preserve run and stall counters", result["recommended_action"])
+        plan = decide_control(state, runner=runner())
+        self.assertEqual(plan["action"], "reconcile_activation")
+        self.assertNotIn("stalled_run_count", plan["proposed_state_changes"])
+        self.assertNotIn("blocked_reason", plan["proposed_state_changes"])
+        self.assertFalse(plan["extract_phase"])
+
+    def test_lite_fixture_and_legacy_inference_are_read_only(self):
+        from roadmap_delivery.validation import validate_json_schema
+        schema = json.loads((ROOT / "schemas/delivery_state.schema.json").read_text())
+        lite = json.loads((ROOT / "tests/fixtures/lite/delivery_state.json").read_text())
+        self.assertEqual(validate_json_schema(lite, schema), [])
+        self.assertTrue(validate_json_schema(dict(lite, runner_binding="pending_setup"), schema))
+        self.assertTrue(validate_json_schema(dict(lite, observed_host_status={
+            **lite["observed_host_status"], "authoritative": True}), schema))
+        self.assertEqual(runner_binding({"automation": {"kind": "manual"}}), "manual")
+        self.assertEqual(runner_binding({"automation": {"id": "fixed", "status": "ACTIVE"}}), "bound_scheduled")
+        legacy = {"automation": {"id": "old", "kind": "manual", "status": "PLANNED"}}
+        for state, reason in ((legacy, "runner_ambiguous"),
+                              (dict(legacy, runner_binding="pending_setup", delivery_profile="strict",
+                                    automation={"id": "old", "kind": "pending_setup"}), "runner_pending_setup")):
+            original = copy.deepcopy(state)
+            for status in ("not_started", "completed"):
+                plan = decide_control(dict(state, status=status), evidence=final_evidence(), runner={"kind": "manual"})
+                self.assertEqual(plan["reason_code"], reason)
+                self.assertFalse(plan["completion_claim"] or plan["extract_phase"])
+            self.assertEqual(state, original)
+
+    def test_observer_cannot_supply_a_different_expected_identity_or_manual_completion(self):
+        host = runner()
+        state = phase_state(delivery_profile="strict", runner_binding="bound_scheduled",
+                            automation={"kind": "cron", **host["expected"]}, status="completed")
+        host["expected"]["project_id"] = host["observed"]["project_id"] = "substitute"
+        for caller in (host, {"kind": "manual"}):
+            plan = decide_control(state, evidence=final_evidence(), runner=caller)
+            self.assertEqual(plan["reason_code"], "runner_identity_mismatch")
+            self.assertFalse(plan["completion_claim"])
+            self.assertEqual([e["operation"] for e in plan["required_effects"]], ["write_local_alert"])
+
     def test_pause_cross_product_modes_flags_and_broad_permission(self):
         # Effective operation reports can vary independently of mode; raw standard
         # policies with mismatched maps must still be rejected for execution.

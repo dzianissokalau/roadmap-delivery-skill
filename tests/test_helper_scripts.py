@@ -1,6 +1,8 @@
+import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -373,6 +375,7 @@ class DeliveryFixture:
         env["HOME"] = str(self.home)
         env["CODEX_HOME"] = str(self.home / ".codex")
         env.pop("AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR", None)
+        env.pop("ROADMAP_DELIVERY_AUTOMATIONS_DIR", None)
         env["PYTHONPYCACHEPREFIX"] = str(self.tmpdir / "pycache")
         return env
 
@@ -385,7 +388,9 @@ class HelperScriptTests(unittest.TestCase):
             fixture = DeliveryFixture(tmp, write_model_policy=True)
             other = Path(tmp) / "other-runners"
             other.mkdir()
-            with patch.dict(os.environ, {"AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR": str(other)}):
+            with patch.dict(os.environ, {"AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR": str(other),
+                                         "ROADMAP_DELIVERY_AUTOMATIONS_DIR": str(other)}):
+                self.assertNotIn("ROADMAP_DELIVERY_AUTOMATIONS_DIR", fixture.env())
                 report = self.run_validate(fixture)
                 self.assertNotIn("missing_automation_config", {w["code"] for w in report["warnings"]})
                 self.assertEqual(os.environ["AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR"], str(other))
@@ -394,7 +399,7 @@ class HelperScriptTests(unittest.TestCase):
     def run_json(self, script, fixture, *extra_args, allowed_returncodes=(0,)):
         proc = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(script),
                 "--repo-root",
                 str(fixture.repo_root),
@@ -420,7 +425,7 @@ class HelperScriptTests(unittest.TestCase):
     def run_validate_proc(self, fixture, *extra_args):
         return subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(VALIDATE_SCRIPT),
                 "--repo-root",
                 str(fixture.repo_root),
@@ -449,7 +454,7 @@ class HelperScriptTests(unittest.TestCase):
             extra_args = (*extra_args, "--run-id", run_id)
         proc = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(COMPUTE_SCRIPT),
                 "--repo-root",
                 str(fixture.repo_root),
@@ -470,7 +475,7 @@ class HelperScriptTests(unittest.TestCase):
     def run_alert(self, fixture, *extra_args, allowed_returncodes=(0,)):
         proc = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(WRITE_ALERT_SCRIPT),
                 "--repo-root",
                 str(fixture.repo_root),
@@ -491,7 +496,7 @@ class HelperScriptTests(unittest.TestCase):
     def run_plan(self, fixture, *extra_args, allowed_returncodes=(0,)):
         proc = subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(PLAN_SCRIPT),
                 "--repo-root",
                 str(fixture.repo_root),
@@ -655,12 +660,17 @@ class HelperScriptTests(unittest.TestCase):
             fixture = DeliveryFixture(tmp, write_model_policy=True, state_status="blocked")
             state_path = fixture.state_dir / "delivery_state.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
+            log = fixture.state_dir / "checks.txt"
+            log.write_text("Fixture checks passed\n", encoding="utf-8")
             state["last_verification"] = {
                 "status": "passed",
                 "checks": [
                     {
                         "command": "python3 -m unittest discover -s tests -v",
                         "status": "passed",
+                        "exit_code": 0,
+                        "log_path": str(log.relative_to(fixture.repo_root)),
+                        "log_sha256": hashlib.sha256(log.read_bytes()).hexdigest(),
                     }
                 ],
             }

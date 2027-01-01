@@ -13,6 +13,8 @@ from roadmap_delivery.automation import RunnerError, resume_terminal_closeout, r
 from roadmap_delivery.cli import main
 from roadmap_delivery.state import load_json_object, write_json_object
 from tests.test_runner_updates import CONFIG, FakeRunner
+from roadmap_delivery.validation import delivery_facts
+from roadmap_delivery.state import review_provenance_valid
 
 
 class Crash(RuntimeError):
@@ -20,6 +22,138 @@ class Crash(RuntimeError):
 
 
 class TerminalCloseoutTests(unittest.TestCase):
+    def test_t07_interrupted_adapter_never_redispatches_on_active_readback(self):
+        for point in ("after_journal_dispatch", "after_state_dispatch", "after_pause", "before_receipt_readback"):
+            with self.subTest(point=point), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = self.fixture(root)
+                host = FakeRunner()
+                host.leave_active = True
+
+                def interrupt(here):
+                    if here == point:
+                        raise Crash(here)
+
+                with self.assertRaises(Crash):
+                    resume_terminal_closeout(root, path, adapter=host, failpoint=interrupt)
+                sent = int(point in ("after_pause", "before_receipt_readback"))
+                for transport in (dict(adapter=host), dict(observed=host.readback("fixture")), dict(adapter=host)):
+                    result = resume_terminal_closeout(root, path, **transport)
+                    self.assertEqual((len(host.requests), result["attempts"]), (sent, 1))
+                    self.assertFalse(result["completion_claim"] or result["receipt"] or result["action_request"])
+                    self.assertEqual(result["pause_outcome"], "unconfirmed")
+                host.config["status"] = "PAUSED"
+                host.revision += 1
+                self.assertTrue(resume_terminal_closeout(root, path, adapter=host)["completion_claim"])
+                self.assertEqual(len(host.requests), sent)
+                self.assertEqual(len(list((path.parent / "alerts").glob("*.md"))), 1)
+
+    def test_t13_phase_provenance_and_human_waiver(self):
+        phase = "Phase 0 - Setup"
+        for source in ("self_review", "human_review", "human_waiver", "separate_agent", "fresh_context_dispatched"):
+            label = "Provenance: " + source
+            record = dict(phase=phase, run_id="run", candidate_digest="candidate", contract_digest="contract",
+                          sha256="review", provenance=source)
+            receipt = dict(**record, actor="reviewer", executor="author", dispatch_id="dispatch",
+                           source="operator" if source.startswith("human_") else "dispatcher",
+                           scope=phase, reason="Approved exception", waived_at="2026-01-01T00:00:00Z")
+            record.update(attestation=receipt)
+            for profile, allowed in (("strict", source != "self_review"),
+                                     ("lite", source in ("self_review", "human_review"))):
+                self.assertEqual(review_provenance_valid(profile, record, label), allowed)
+                prose = f"Reviewer context: Fresh read-only reviewer\nProvenance: `{source}`"
+                self.assertEqual(review_provenance_valid(profile, record, prose), allowed)
+                self.assertFalse(review_provenance_valid(profile, record, label + "\nProvenance: unknown"))
+            if source == "human_waiver":
+                for key in ("actor", "scope", "reason", "waived_at"):
+                    altered = dict(receipt, **{key: ""})
+                    self.assertFalse(review_provenance_valid("strict", dict(record, attestation=altered), label))
+            if source != "self_review":
+                self.assertFalse(review_provenance_valid("strict", dict(record, attestation=None), label))
+
+    def test_host_failure_takes_priority_over_human_attestation(self):
+        from roadmap_delivery.automation import pause_outcome
+
+        scope = dict(intent_id="intent", runner_id="fixture")
+        attested = dict(scope, evidence_kind="attested_by_operator")
+        for failure in (dict(status="runner_reactivated"),
+                        dict(status="unsupported", effect_rejection={"code": "unsupported"})):
+            self.assertEqual(pause_outcome(dict(scope, **failure), attested), "failed")
+
+    def test_t07_unknown_effect_and_replayed_active_revision_are_never_proof(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.fixture(root)
+            host = FakeRunner()
+            with patch.object(host, "pause_status_only", side_effect=OSError("lost response")) as call:
+                for _ in range(3):
+                    result = resume_terminal_closeout(root, path, adapter=host)
+                    self.assertEqual(result["pause_outcome"], "unconfirmed")
+                    self.assertFalse(result["receipt"] or result["completion_claim"])
+                self.assertEqual(call.call_count, 1)
+            host.config["status"] = "PAUSED"
+            stale = resume_terminal_closeout(root, path, adapter=host)
+            self.assertEqual(stale["status"], "stale_revision")
+            self.assertFalse(stale["completion_claim"])
+            host.revision += 1
+            self.assertTrue(resume_terminal_closeout(root, path, adapter=host)["completion_claim"])
+
+    def test_t13_promotion_requires_fresh_candidate_final_review_and_authority(self):
+        from roadmap_delivery.automation import config_revision
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.fixture(root)
+            state = load_json_object(path)
+            file = root / "work"
+            file.write_text("accepted\n")
+            files = {"work": hashlib.sha256(file.read_bytes()).hexdigest()}
+            digest = config_revision(files)
+            state.update(candidate_files=files, candidate_digest=digest, implementation_status="all_phases_accepted",
+                         final_deep_review_status="prompt-prepared")
+            state["last_verification"]["candidate_digest"] = digest
+            authority = dict(operation="promote", source="operator", authorized=True, actor="owner", candidate_digest=digest)
+            self.assertEqual(delivery_facts(root, dict(state, promotion_authority=authority), {})["promotion"], "blocked")
+            final = path.parent / "independent.md"
+            final.write_text("Phase: finalization\nRoadmap: roadmaps/fixture.md\nReviewed at: 2026-01-01T00:00:00Z\n"
+                             "Provenance: human_review\nVerdict: delivered\n")
+            record = dict(phase="finalization", run_id="independent", candidate_digest=digest,
+                          contract_digest="contract", sha256=hashlib.sha256(final.read_bytes()).hexdigest(),
+                          provenance="human_review")
+            independent = dict(record, file=str(final), verdict="delivered",
+                               attestation=dict(record, actor="reviewer", source="operator"))
+            passed = dict(state, final_review=independent, final_deep_review_status="review-complete",
+                          contract_digest="contract", promotion_authority=authority)
+            self.assertEqual(delivery_facts(root, passed, {})["promotion"], "eligible")
+            passed["final_review"] = state["last_review"]
+            self.assertEqual(delivery_facts(root, passed, {})["promotion"], "blocked")
+            state.update(final_deep_review_status="waived-by-human",
+                         final_deep_review_waiver=dict(scope="finalization", actor="owner", waived_at="2026-01-01T00:00:00Z",
+                                                      reason="Documented exception", candidate_digest=digest))
+            self.assertEqual(delivery_facts(root, state, {})["promotion"], "blocked")
+            state["promotion_authority"] = authority
+            self.assertEqual(delivery_facts(root, state, {})["promotion"], "eligible")
+            state["final_deep_review_waiver"]["scope"] = "Phase 1"
+            self.assertEqual(delivery_facts(root, state, {})["promotion"], "blocked")
+            state["final_deep_review_waiver"]["scope"] = "finalization"
+            file.write_text("changed\n")
+            self.assertEqual(delivery_facts(root, state, {})["promotion"], "blocked")
+
+    def test_t07_changed_original_intent_stops_before_reissuing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.fixture(root)
+            host = FakeRunner()
+            result = resume_terminal_closeout(root, path, observed=host.readback("fixture"))
+            self.assertEqual(result["external_attempt"], 1)
+            state = load_json_object(path)
+            state["last_completed_run_id"] = "unexpected-change"
+            write_json_object(path, state)
+            with self.assertRaisesRegex(RunnerError, "original terminal intent"):
+                resume_terminal_closeout(root, path, adapter=host)
+            self.assertFalse(host.requests)
+            self.assertEqual(len(list((path.parent / "alerts").glob("*.md"))), 1)
+
     def fixture(self, root, *, stalled=False, manual=False, policy=None):
         directory = root / "automation" / "fixture"; directory.mkdir(parents=True)
         for name in ("verification.txt", "review.md", "final-deep-review.md"):
@@ -84,7 +218,8 @@ class TerminalCloseoutTests(unittest.TestCase):
                     def crash(here):
                         if here == point: raise Crash(here)
                     with self.assertRaises(Crash): resume_terminal_closeout(root, path, adapter=host, failpoint=crash)
-                    resume_terminal_closeout(root, path, adapter=host)
+                    resumed = resume_terminal_closeout(root, path, adapter=host)
+                    self.assertEqual(resumed["attempts"], 1)
                     self.assert_reconciled(root, path, host, stalled=stalled)
                     before = (path.parent / "delivery_log.md").read_bytes()
                     resume_terminal_closeout(root, path, adapter=host)
@@ -231,7 +366,7 @@ class TerminalCloseoutTests(unittest.TestCase):
             self.assertEqual(code,0);self.assertTrue(json.loads(output.getvalue())['completion_claim'])
 
     def test_external_attempt_outcomes_bound_retries_without_reissuing_inspection(self):
-        for outcome_status in ("acknowledged", "transient_failure", "not_executed"):
+        for outcome_status in ("transient_failure", "not_executed"):
             with self.subTest(status=outcome_status), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp); path = self.fixture(root); host = FakeRunner(); host.leave_active = True
                 result = resume_terminal_closeout(root, path, observed=host.readback("fixture"))

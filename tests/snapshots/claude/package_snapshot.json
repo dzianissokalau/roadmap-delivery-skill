@@ -1,5 +1,4 @@
 {
-  "schema_version": 1,
   "adapter": "claude",
   "files": [
     {
@@ -10,7 +9,7 @@
     },
     {
       "path": ".claude-plugin/plugin.json",
-      "sha256": "08d073c560b0708c9ad7709a12e3ee4581ac48389ebb25f404fe5e6776ef330e",
+      "sha256": "9d289c49b9afb13c3d796cf5fdb19dbd53b9fe26390eae86fff71a91d2a126b6",
       "size": 356
     },
     {
@@ -30,22 +29,28 @@
     },
     {
       "path": "hooks/hooks.json",
-      "sha256": "647dd6f5e817505980aa2f6dbc26cd3b4a22a60d9d13e34d6adbe274a639d903",
-      "size": 1519
+      "sha256": "33c9167be12174cb2995f8960333a055c8f8dc0074939116a13da1aecbfd3e0e",
+      "size": 1699
+    },
+    {
+      "mode": "0755",
+      "path": "hooks/scripts/launch.sh",
+      "sha256": "1ecb53f912cab0ad883d00792a9361c7e9f309b468cca73a983dc434818cce87",
+      "size": 1232
     },
     {
       "mode": "0755",
       "path": "hooks/roadmap_delivery_safety.py",
-      "sha256": "4fa0547d915453b8d0da49f119d8e7314d15de2a71d71ee6abf441b6ddb8d0df",
-      "size": 11080
+      "sha256": "f903804f8f74204d4e8b60a5db4b1b738474cfff202bf1d9c9635d2a29294dcd",
+      "size": 11811
     },
     {
-      "core_sha256": "f17075171fc1398319dc3b44830f6987fcf4b49d92edfce0e15efb055cf57fd9",
-      "core_size": 5308,
+      "core_sha256": "d588e579d5ddbd9874b93d17b56d836c2595739d2bf9e1e23c1e1e8bbaccd5da",
+      "core_size": 6410,
       "core_source": "core/references/finalization-and-promotion.md",
       "path": "skills/roadmap-delivery-skill/references/finalization-and-promotion.md",
-      "sha256": "f17075171fc1398319dc3b44830f6987fcf4b49d92edfce0e15efb055cf57fd9",
-      "size": 5308
+      "sha256": "d588e579d5ddbd9874b93d17b56d836c2595739d2bf9e1e23c1e1e8bbaccd5da",
+      "size": 6410
     },
     {
       "core_sha256": "ca04db5cf876e5369a77c933f9c6e3e6c2902770eb7b2a69114ac1e807498701",
@@ -64,20 +69,20 @@
       "size": 1390
     },
     {
-      "core_sha256": "71f10738a9ddcb0c9dba398328184727d52d80ac0c5ca9b64307660e6df3a16c",
-      "core_size": 2511,
+      "core_sha256": "9f1ee3c2dc8f61e88934459cf7fe726d32b69d6813ba5b6f30d4a360a7df0de2",
+      "core_size": 2827,
       "core_source": "core/references/phase-preflight.md",
       "path": "skills/roadmap-delivery-skill/references/phase-preflight.md",
       "sha256": "1c31ce203a7d9bfb59fea421deaf178ded8b981ec894d030eebd316cdbf216fb",
       "size": 3064
     },
     {
-      "core_sha256": "66d940412c75f87159e02cd4241a5ba3e7e4a974bd7854395ceddfd525b76396",
-      "core_size": 6498,
+      "core_sha256": "234052622dd02f20a94137c658eaa7cd494633b0a90b6acb9f2d554b951252c4",
+      "core_size": 7498,
       "core_source": "core/references/phase-loop.md",
       "path": "skills/roadmap-delivery-skill/references/phase-loop.md",
-      "sha256": "66d940412c75f87159e02cd4241a5ba3e7e4a974bd7854395ceddfd525b76396",
-      "size": 6498
+      "sha256": "234052622dd02f20a94137c658eaa7cd494633b0a90b6acb9f2d554b951252c4",
+      "size": 7498
     },
     {
       "core_sha256": "2b4e45837764e55495bf3707fb398ddf0e3a3cc1c8ce15ff442c6a2623ae9ae7",
@@ -156,62 +161,62 @@
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/VERSION",
-      "sha256": "79e3f22ca37c7fdf4c29ae3648d6b008c3cb6547260a453409275470919dc674",
+      "sha256": "40b8eb4000a913a7791090535f291d3d369874162a89ef3c9e3d4e887a1b9e79",
       "size": 6
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/__init__.py",
-      "sha256": "9b4cc128d0c54412cc5f4c61b5fd091892a651595a48cf5e76f038e655e01e0c",
-      "size": 965
+      "sha256": "4d300e0ba9c5ac8f9b583fb5f2d5c6ac6d4a73f462a7cd537ceada1d34f03a20",
+      "size": 856
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/VERSION",
-      "sha256": "79e3f22ca37c7fdf4c29ae3648d6b008c3cb6547260a453409275470919dc674",
+      "sha256": "40b8eb4000a913a7791090535f291d3d369874162a89ef3c9e3d4e887a1b9e79",
       "size": 6
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/runtime-manifest.json",
-      "sha256": "d50dd3b22b99727f16d01bd5ecbbdf41fd1361fd4ce478385f5dc16df2c7e1ff",
+      "sha256": "db586fb42ddbfed1c159cc7460f3a54c74ac7f3210486b71194afdfdfe70ef9a",
       "size": 2606
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/schemas/approval_policy.schema.json",
-      "sha256": "7bb6f678ae474ab892d94a94ae795bc42d9bf91fd321e9bd08ddaa16b9414179",
-      "size": 2506
+      "sha256": "effb976a642cf138b2a33295074fed5b4145709030fecefea6d59e1f652e45af",
+      "size": 3002
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/schemas/automation_run_log.schema.json",
-      "sha256": "87c45a1244c2e213abcdafd4e39dfe000d5464359830f3a11595ae3bb26cbb91",
-      "size": 9259
+      "sha256": "f1ff480fbac025d6592b6bff2e64633e2cb44f0ef56d070bc78cce1ad6a9bbf4",
+      "size": 12812
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/schemas/delivery_state.schema.json",
-      "sha256": "1b3bc80840d3ce2195d1a91041c43843327390d3ba51a831dd6388f8a0e88043",
-      "size": 12166
+      "sha256": "d0e1a575df0920c44ee596327d4d0a76eb34b2369a640547bb6f82d7e773ba04",
+      "size": 20018
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/schemas/phase_model_policy.schema.json",
-      "sha256": "9767812938b8f48a3e14d8bf78c97327cc9c50f7cdfc9e916ebf3ef69673b0d6",
-      "size": 4759
+      "sha256": "4aa54e1bd2948da10087f0e810adfd71e9b73159a16a8c3a564b03cb2463f771",
+      "size": 5192
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/schemas/provider_config.schema.json",
-      "sha256": "d01f34b1f15b56936efa14c52b1ed566ea452ceb9a2bdd018f9b78be0bc7b46f",
-      "size": 4514
+      "sha256": "122a3aaab8ff0b859170c57dde9477eca2adb334b08617ecc75534278b8908a1",
+      "size": 4562
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/schemas/review_artifact.schema.json",
-      "sha256": "c34f83998bca612af979614e9bbb2053dd40dd4af7e1d06261d19349c975326a",
-      "size": 1158
+      "sha256": "14f4036e7188e3f1da298f1adba10d9f78e1f3155abe2e96524d4f0f752d7b86",
+      "size": 1374
     },
     {
       "mode": "0644",
@@ -222,32 +227,32 @@
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/alerts.py",
-      "sha256": "e77a0c896d6685f86e1bdeb06182deed83b1468ee0949c2f584ca28430eebb0e",
-      "size": 14172
+      "sha256": "dd7c813281679dcf61592980a8b241c3687912a3f90e2a07640ab591c41a991b",
+      "size": 15189
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/approval.py",
-      "sha256": "cd10226883647731436c067c696e59ca6553e743472d3bb1793e50b2225f0000",
-      "size": 18325
+      "sha256": "08b59e672d4c0b569e43599e6b75ba7ca2febed6455a3afab4c08192ba5db211",
+      "size": 18973
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/automation.py",
-      "sha256": "2375b5f97a0f03f27f8ad0bc95f6d12a2242d41468cc4bd7de07fcaf7dac6f10",
-      "size": 39884
+      "sha256": "0a41b8b715a42b4b3314449879de75236e47bdfcb9c7efd73d412914afa1be40",
+      "size": 70668
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/cli.py",
-      "sha256": "8c487bceabdef1e421e21ccf5f4a4016af99cfc9b36e9f3c748a8939e6ee0bb1",
-      "size": 31305
+      "sha256": "f9334ed937ebe6b451468bd1e7c68c55ede02fe4ee9d49a357bcf9a2e84d555b",
+      "size": 38866
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/control.py",
-      "sha256": "0a60dda83a29f820eed91952889f15c2ecccd7231fb60b625a3bb7529cbe8bd5",
-      "size": 23469
+      "sha256": "cb0d59de4c1ebc21a3df5af4578819da13ea725a18056b7349c998bce1473ac8",
+      "size": 28156
     },
     {
       "mode": "0644",
@@ -258,50 +263,50 @@
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/migrations.py",
-      "sha256": "ab03b4100b56a151ac75ae050fb0acb6e2c173010976c2a6cae6865021126342",
-      "size": 40717
+      "sha256": "b1d729e811fac5174f26ef0d5b17827824a7e53a57b67bd8dccbe10cb82ad176",
+      "size": 60052
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/paths.py",
-      "sha256": "0fd722829cf34d1dcb25779d830c8656341a90a8c558adddfb4422843d6a8734",
-      "size": 6343
+      "sha256": "5dfa7205594d203602e4caa187b8270f1e8e9f5632076ddaf4a129a9160d39a3",
+      "size": 6779
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/policy.py",
-      "sha256": "6e991aa25aa8eb236748fc2622ef657b2bb23982dc9834f251a9875edc5bb3f1",
-      "size": 15429
+      "sha256": "42db5ecdf69f825a407f1c5575013180ef068a82f42148d85166410e05b27512",
+      "size": 15497
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/progress.py",
-      "sha256": "5c4db867797fe80a4dddba33555342808b23c30279b3f321c1f4e7f79cb8597a",
-      "size": 41471
+      "sha256": "c5b2b4de657b6e0cf4bdc5d7e49abb70d608fd381ec08aeb4a861e6ddc4e6d0e",
+      "size": 43454
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/rendering.py",
-      "sha256": "e9451097bb12f47539e2ab303927473c7d401a2172d4c4814cc5192503206a0e",
+      "sha256": "3f7cece28ee677a89d825fdd04f0a157201bf321ed51cb59bdcad1cb8ffb7655",
       "size": 14380
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/reports.py",
-      "sha256": "0c4e918533c81ca72a24e96600b987486b7866e063586293b69d26c02fe940cd",
-      "size": 135934
+      "sha256": "11a12eb840614ad4a2849ccc436dcd96b6402d581405c69c5a1fd7232c6eb877",
+      "size": 150870
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/scaffold.py",
-      "sha256": "e20b543cbe5b8203e57aa9b58c2d7a37a8a4a4a1655e0a900855443908602813",
-      "size": 24242
+      "sha256": "2781d5b237e0d325fa9682f4b62de9fa9219568cd197f3cec8548a4aaa12eddf",
+      "size": 31298
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/state.py",
-      "sha256": "62666c8b9f9acdef6c90c00e30ccaeaa58296040a733d0eb5de919071b58ee76",
-      "size": 2794
+      "sha256": "b5b3bc50fec67bb731564912bcf59b1d27efceffb915a18a59b5c981d98a43af",
+      "size": 7601
     },
     {
       "mode": "0644",
@@ -312,14 +317,15 @@
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/validation.py",
-      "sha256": "8dbded6dae9e5099cd477359dbed815549f88aaa52929630adf279858dcf1279",
-      "size": 76760
+      "sha256": "dd249c0ec32d45b985815338bf1706f8ad26c4fa93bb9ba37b50e6b505f1aeaa",
+      "size": 97173
     },
     {
       "mode": "0644",
       "path": "skills/roadmap-delivery-skill/runtime/roadmap_delivery/wizard.py",
-      "sha256": "69f50f2bc7ffcd1fb48ba3c7771785e5268c09d5f57ee6120e8eafddfc2b2de0",
-      "size": 8423
+      "sha256": "2c7cf2fd89f9517c5c327426ea790d7be7026d53d7e8abaed28e1584882f4b67",
+      "size": 8818
     }
-  ]
+  ],
+  "schema_version": 1
 }

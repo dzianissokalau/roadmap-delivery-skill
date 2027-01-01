@@ -19,6 +19,25 @@ from roadmap_delivery.validation import validate_json_schema
 
 
 class LibraryUnitTests(unittest.TestCase):
+    def test_per_call_automations_dir_resolution(self):
+        import os
+        from unittest.mock import patch
+        from roadmap_delivery import automation, reports, validation
+        forms = slug_forms("test")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            for key in ("CODEX_HOME", "ROADMAP_DELIVERY_AUTOMATIONS_DIR", "AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR"):
+                root = Path(tmp) / key
+                os.environ[key] = str(root)
+                expected = root / "automations" if key == "CODEX_HOME" else root
+                self.assertEqual(automation.automations_dir(), expected)
+                for module in (reports, validation):
+                    self.assertIsNone(module.find_automation_id(forms, []))
+                runner = expected / "test-delivery"
+                runner.mkdir(parents=True)
+                (runner / "automation.toml").write_text('status = "ACTIVE"')
+                for module in (reports, validation):
+                    self.assertEqual(module.find_automation_id(forms, []), "test-delivery")
+
     def test_slug_and_state_candidates_support_dash_and_directory_forms(self):
         repo_root = Path("/repo")
         forms = slug_forms("framework-core")

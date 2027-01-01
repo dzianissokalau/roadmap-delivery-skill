@@ -92,13 +92,14 @@ Suggested state:
 ```json
 {
   "schema_version": 1,
-  "roadmap": "<path to the roadmap markdown file>",
-  "roadmap_slug": "ROADMAP_SLUG",
-  "current_phase": "PHASE_N",
+  "roadmap": "roadmaps/not_started_example_roadmap.md",
+  "roadmap_slug": "example",
+  "current_phase": "Phase 0 - Scope",
   "branch": null,
   "status": "not_started",
   "review_iterations": 0,
   "max_review_iterations": 3,
+  "all_phases_complete": false,
   "last_verification": null,
   "last_review": null,
   "blocked_reason": null,
@@ -171,8 +172,7 @@ Branch: `BRANCH_NAME` or `not available`
 ```text
 Deliver Phase PHASE_N of the roadmap recorded in DELIVERY_STATE.
 
-Use this phase-gated delivery template:
-automation/codex_phase_gated_delivery_automation_template.md
+Use the installed skill references and local delivery records.
 
 Work only on Phase PHASE_N. Do not start the next phase.
 
@@ -246,8 +246,7 @@ At the end:
 Review the delivered Phase PHASE_N changes against the roadmap recorded in
 DELIVERY_STATE.
 
-Use this phase-gated delivery template:
-automation/codex_phase_gated_delivery_automation_template.md
+Use the installed skill references and local delivery records.
 
 Take a skeptical code-review stance. Lead with findings.
 

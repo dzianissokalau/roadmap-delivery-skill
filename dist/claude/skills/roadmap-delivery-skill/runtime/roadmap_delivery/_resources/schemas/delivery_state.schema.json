@@ -19,6 +19,97 @@
     "updated_at"
   ],
   "properties": {
+    "delivery_profile": {
+      "enum": [
+        "lite",
+        "strict"
+      ]
+    },
+    "runner_binding": {
+      "enum": [
+        "manual",
+        "pending_setup",
+        "bound_scheduled"
+      ],
+      "description": "Persistent ownership. Legacy records are interpreted without rewriting them."
+    },
+    "desired_runner_status": {
+      "enum": [
+        "ACTIVE",
+        "PAUSED",
+        null
+      ]
+    },
+    "observed_host_status": {
+      "type": "object",
+      "required": [
+        "status",
+        "source",
+        "observed_at",
+        "revision",
+        "authoritative"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "unknown",
+            "unavailable",
+            "ACTIVE",
+            "PAUSED"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authoritative": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "authoritative": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "PAUSED"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "observed_at": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
     "schema_version": {
       "const": 1
     },
@@ -67,13 +158,63 @@
       "type": [
         "object",
         "null"
-      ]
+      ],
+      "properties": {
+        "output_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Local final verification output. Required for closeout proof."
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1
+              },
+              "exit_code": {
+                "type": "integer"
+              },
+              "log_sha256": {
+                "type": "string",
+                "minLength": 1
+              },
+              "log_path": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
     },
     "last_review": {
       "type": [
         "object",
         "null"
-      ]
+      ],
+      "properties": {
+        "provenance": {
+          "enum": [
+            "self_review",
+            "separate_agent",
+            "fresh_context_dispatched",
+            "human_review",
+            "human_waiver",
+            "unknown",
+            null
+          ]
+        },
+        "attestation": {
+          "type": "object"
+        }
+      }
     },
     "last_delivered_phase": {
       "type": [
@@ -131,11 +272,14 @@
         "null"
       ],
       "enum": [
+        "none",
         "minimal",
         "low",
         "medium",
         "high",
         "xhigh",
+        "max",
+        "ultra",
         null
       ]
     },
@@ -151,11 +295,14 @@
         "null"
       ],
       "enum": [
+        "none",
         "minimal",
         "low",
         "medium",
         "high",
         "xhigh",
+        "max",
+        "ultra",
         null
       ]
     },
@@ -452,7 +599,8 @@
         "status",
         "request",
         "receipt",
-        "required_action"
+        "required_action",
+        "created_at"
       ],
       "properties": {
         "schema_version": {
@@ -504,6 +652,10 @@
             "string",
             "null"
           ]
+        },
+        "created_at": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "description": "Resumable terminal intent/attempts/observed receipt. External requests are emitted once per reserved attempt; bound external_outcomes permit bounded retries. No phase attempt is allocated; journal repairs interrupted state writes."
@@ -596,7 +748,230 @@
           }
         }
       }
+    },
+    "implementation_status": {
+      "enum": [
+        "in_progress",
+        "all_phases_accepted"
+      ]
+    },
+    "candidate_digest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "contract_digest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pause_outcome": {
+      "enum": [
+        "requested",
+        "confirmed_by_host",
+        "attested_by_operator",
+        "unconfirmed",
+        "failed",
+        "disabled_by_policy",
+        "not_applicable"
+      ]
+    },
+    "final_deep_review_waiver": {
+      "type": "object",
+      "required": [
+        "actor",
+        "waived_at",
+        "scope",
+        "reason"
+      ],
+      "properties": {
+        "actor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "waived_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "operator_pause_attestation": {
+      "type": "object",
+      "required": [
+        "actor",
+        "runner_id",
+        "intent_id",
+        "attested_at",
+        "evidence",
+        "reason",
+        "evidence_kind",
+        "scheduler_authoritative"
+      ],
+      "properties": {
+        "actor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "intent_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attested_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_kind": {
+          "const": "attested_by_operator"
+        },
+        "scheduler_authoritative": {
+          "const": false
+        }
+      }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "runner_binding"
+        ]
+      },
+      "then": {
+        "required": [
+          "delivery_profile",
+          "desired_runner_status",
+          "observed_host_status"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "delivery_profile"
+        ],
+        "properties": {
+          "delivery_profile": {
+            "const": "lite"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "runner_binding"
+        ],
+        "properties": {
+          "runner_binding": {
+            "const": "manual"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "runner_binding"
+        ],
+        "properties": {
+          "runner_binding": {
+            "enum": [
+              "pending_setup",
+              "bound_scheduled"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "automation"
+        ],
+        "properties": {
+          "delivery_profile": {
+            "const": "strict"
+          },
+          "automation": {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "cwd",
+              "execution_environment",
+              "prompt_sha256"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cwd": {
+                "type": "string",
+                "minLength": 1
+              },
+              "execution_environment": {
+                "type": "string",
+                "minLength": 1
+              },
+              "prompt_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "runner_binding"
+        ],
+        "properties": {
+          "runner_binding": {
+            "const": "bound_scheduled"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "automation": {
+            "required": [
+              "project_id",
+              "binding_sha256"
+            ],
+            "properties": {
+              "kind": {
+                "const": "cron"
+              },
+              "project_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "binding_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "additionalProperties": true
 }

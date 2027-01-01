@@ -319,6 +319,13 @@ def validate_approval_policy(policy: Any, path: Optional[Path] = None) -> List[D
     if not isinstance(policy, dict):
         return [_finding("invalid_approval_policy_shape", "Approval policy root must be an object.", path)]
 
+    known = {"schema_version", "approval_mode", "operations", "never_auto", "metadata", "notes", "operator_note",
+             *SAFETY_PAUSE_FLAGS, *(f"{flag}_reason" for flag in SAFETY_PAUSE_FLAGS)}
+    for key in sorted(set(policy) - known):
+        errors.append(_finding("unknown_approval_key", f"Unknown key {key!r}. Correct it or move extensions to metadata.", path))
+    if not isinstance(policy.get("metadata", {}), dict) or any(
+            not isinstance(policy.get(key, ""), str) for key in ("notes", "operator_note")):
+        errors.append(_finding("invalid_approval_metadata", "metadata must be an object and notes a string.", path))
     if type(policy.get("schema_version")) is not int or policy.get("schema_version") != 1:
         errors.append(_finding("invalid_approval_policy_schema_version", "Approval policy schema_version must be 1.", path))
 

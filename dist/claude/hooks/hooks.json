@@ -7,9 +7,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3.12",
+            "command": "/bin/sh",
             "onFailure": "block",
             "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/launch.sh",
               "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_delivery_safety.py",
               "guard-bash"
             ],
@@ -24,9 +25,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3.12",
+            "command": "/bin/sh",
             "onFailure": "block",
             "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/launch.sh",
               "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_delivery_safety.py",
               "remind-prompt"
             ],
@@ -41,8 +43,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3.12",
+            "command": "/bin/sh",
             "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/launch.sh",
               "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_delivery_safety.py",
               "guard-stop"
             ],

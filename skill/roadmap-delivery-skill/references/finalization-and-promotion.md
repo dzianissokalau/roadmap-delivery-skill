@@ -105,3 +105,23 @@ Use supported Codex app automation tooling for a status-only pause and read
 back PAUSED with every other runner setting preserved. Record the receipt;
 never infer success from an attempted file edit. Global skill sync, main
 promotion, publication and pushes remain separately approved actions.
+
+## Recorded finalization and operator evidence
+
+For a journal with one accepted delivery per numbered phase, use
+`terminal-closeout --finalize-run RUN_ID` to verify phase evidence, stop
+implementation, prepare the independent packet and reconcile the safety
+pause. Supply fresh scheduler observations for scheduled projects. Resume
+the original intent on further wakes. Execute only a newly emitted action
+request. An acknowledgement or uncertain dispatch requires reconciliation.
+
+Lite allows labeled self or human phase review. Strict requires a distinct
+agent or fresh dispatch, human review or explicit human waiver. Check the
+verifier's provenance receipt. Both profiles keep the final independent
+review separate. Require a passed final review or a human waiver with
+actor, time, reason and scope, current candidate verification and distinct
+human promotion authority before promotion.
+
+Only a human operator may run `confirm-pause` in an interactive terminal.
+Record actor, runner, intent, reason and evidence. The timestamped
+observation remains separate from authoritative host confirmation.

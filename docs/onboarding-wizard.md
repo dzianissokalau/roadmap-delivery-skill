@@ -99,45 +99,44 @@ Generated approval policy must be valid against
 `schemas/approval_policy.schema.json`. Generated model policy must be valid
 against `schemas/phase_model_policy.schema.json`.
 
-The generated state records the selected local runner target so the starter
-artifacts can pass repository validation before saved automation creation. A
-saved Codex or Claude automation readback should replace those configured
-fields before activation.
+The wizard and scaffold render proposed files in memory and check schemas
+before writing. The configured model stays unknown until host readback.
+Use `--capabilities-file` to supply a trusted object with `trusted: true`, a
+nonempty `source` and `models` keyed by model name with `reasoning_efforts`
+arrays. The selected effort must be supported. Both `max` and `ultra` require
+this evidence. Other known targets without metadata remain unverified.
+
+A cadence other than manual records pending setup. Bind only after independent
+identity and authoritative readback checks. The version 4 prompt uses local
+state and installed instructions. Existing saved prompts stay unchanged.
+Inspect the migration plan for versions 1–3. Preserve custom text and resolve
+unknown policy keys before authorizing any change. Use `metadata` for extensions.
+Readback from a supported host is required to verify a saved change.
 
 ## Validation Contract
 
-Every wizard result must include the next validation commands:
+After the example write above, run these commands in the consumer Git project.
+The setup exceptions cover the initial branch, new files and empty reviews.
 
 ```bash
 python3 -m roadmap_delivery.cli validate \
   --repo-root "$PWD" \
-  --roadmap-slug <roadmap-slug> \
-  --automation-id <automation-id> \
+  --roadmap-slug example-roadmap \
   --strict \
-  --allow-warning missing_automation_config \
   --allow-warning current_branch_name_mismatch \
   --allow-warning empty_review_dir \
   --allow-warning worktree_dirty \
-  --allow-warning git_branch_failed \
-  --allow-warning git_status_failed \
   --json
 
 python3 -m roadmap_delivery.cli inspect \
   --repo-root "$PWD" \
-  --roadmap-slug <roadmap-slug> \
-  --automation-id <automation-id> \
+  --roadmap-slug example-roadmap \
   --json
 ```
 
-The wizard should explain warnings as setup evidence. Missing automation
-config and empty review directory warnings are expected before the separate
-saved-automation setup step. The wizard must not mark a phase delivered or
-advance the roadmap.
-
-After `--write`, the command immediately runs validation and inspection
-readback against the generated repository-local artifacts. Expected setup
-warnings are kept in the JSON readback evidence; validation or inspection
-errors make the wizard command fail.
+After `--write` the wizard also checks local validation and inspection.
+Keep review_fix_state.json aligned with delivery_state.json as reviews and
+phase pointers change. A new setup has no review due.
 
 ## Safety Warnings
 

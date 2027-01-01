@@ -13,8 +13,13 @@ permissions:
 
 jobs:
   quality:
-    name: Quality Gates
-    runs-on: ubuntu-latest
+    name: Quality Gates (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ['3.11', '3.12', '3.13', '3.14']
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Check out repository
@@ -25,13 +30,13 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python@v5.6.0
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
 
       - name: Install offline test build dependencies
         run: python3 -m pip install 'setuptools>=68' wheel
 
       - name: Install package
-        run: python3 -m pip install -e .
+        run: python3 -m pip install --no-index --no-deps --no-build-isolation -e .
 
       - name: Check framework adapters
         run: python3 scripts/build_adapters.py --check
@@ -54,7 +59,7 @@ jobs:
         env:
           PIP_NO_INDEX: '1'
           PYTHONNOUSERSITE: '1'
-        run: python3 -m unittest tests.test_runtime_scenarios tests.test_portable_install tests.test_terminal_closeout tests.test_runtime_migrations tests.test_host_smoke -v
+        run: python3 -m unittest tests.test_runtime_scenarios tests.test_portable_install tests.test_terminal_closeout tests.test_runtime_migrations tests.test_host_smoke tests.test_claude_hooks tests.test_runtime_entrypoints tests.test_baseline_regressions tests.test_release_builder tests.test_quality_gates -v
 
       - name: Compile Python sources
         env:

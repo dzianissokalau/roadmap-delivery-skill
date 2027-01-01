@@ -1,10 +1,8 @@
-"""Offline controls for e532ee9 (0.3.0).
+"""Offline controls from e532ee9, reconciled on 0.3.1.
 
-R05 and R10 are enforced. Replace R07 in A3. R06 is measured per
+R05, R07 and R10 are enforced. R06 is measured per
 surface by the scanner and test_privacy_sanitization, never from a personal
-checkout here. B-only expected failures expire at B1 (R01) or B2 (R02,
-R03, R08, R09), before 0.4.0. Keep setup and exact observations outside
-expected failures so a broken fixture cannot masquerade as a known bug.
+checkout here. B2 retires the R02, R03, R08 and R09 expected failures.
 """
 
 import json
@@ -69,46 +67,55 @@ class WizardControls(SharedObservations):
         path = Path("automation/probe/delivery_state.json")
         cls.state = json.loads((repo / path).read_text())
         cls.runner = active_runner(repo)
-        cls.activation = decide_control(cls.state, runner=cls.runner, evidence={"prerequisites_passed": True})
+        from tests.test_runner_updates import CONFIG, FakeRunner
+        host = FakeRunner({**CONFIG, "id": "probe", "cwds": [str(repo)], "reasoning_effort": "xhigh",
+                           "prompt": report["preview"]["automation"]["prompt"]})
+        snapshot = cls.base / "readback.json"
+        snapshot.write_text(json.dumps(host.readback("probe")))
+        cls.activation = cls.run_json(repo, env, "bind-runner", *slug, "--automation-id", "probe",
+                                      "--project-id", "fixture-project", "--expected-revision", "1",
+                                      "--runner-snapshot", str(snapshot))
 
         # Drive both attempts without ever replacing generated status or kind.
         for attempt in ("first", "second"):
             for mode in ("--start-run", "--record-run"):
                 progress = cls.run_json(repo, env, "progress", *slug, mode, "--run-id", attempt)
         cls.progress = progress
-        cls.closeout = cls.run_json(repo, env, "terminal-closeout", *slug)
+        cls.closeout = cls.run_json(repo, env, "terminal-closeout", *slug, "--runner-snapshot", str(snapshot), code=4)
 
         invalid = cls.base / "maximum"
         init_repo(invalid, env)
         cls.maximum = cls.run_json(invalid, env, "wizard", *args, "--reasoning-effort", "max", code=1)
         cls.partial = (invalid / path).exists()
 
-    def test_r01_and_r08_hourly_baseline_and_scheduled_control(self):
+    def test_r01_hourly_baseline_and_scheduled_control(self):
         self.assertEqual(self.wizard_status, "written")
         self.assertEqual((self.progress["run_count"], self.progress["stalled_run_count"]), (2, 2))
         self.assertTrue(self.progress["threshold_reached"])
-        self.assertEqual(self.state["configured_automation_status"], "PLANNED")
-        self.assertEqual(self.state["automation"]["kind"], "manual")
-        self.assertEqual(self.activation["reason_code"], "runner_status_mismatch")
-        self.assertEqual(self.closeout["status"], "not_applicable")
-        self.assertIsNone(self.closeout["action_request"])
+        self.assertIsNone(self.state["configured_automation_status"])
+        self.assertEqual(self.state["runner_binding"], "pending_setup")
+        self.assertEqual(self.closeout["status"], "pause_requested")
+        # Independent decision control only. Never write this into the wizard project.
         bound = {"status": "not_started", "configured_automation_status": "PAUSED",
                  "required_model": "fixture-model", "required_reasoning_effort": "xhigh"}
-        self.assertEqual(decide_control(bound, runner=self.runner)["action"], "reconcile_activation")
+        activation = decide_control(bound, runner=self.runner)
+        self.assertEqual(activation["action"], "reconcile_activation")
+        self.assertFalse(activation["extract_phase"])
+        self.assertEqual(activation["proposed_state_changes"]["configured_automation_status"], "ACTIVE")
         stalled = dict(bound, stalled_run_count=2, max_stalled_runs=2)
         self.assertEqual(decide_control(stalled, runner=self.runner)["action"], "alert_and_pause")
-        self.assertEqual([e["code"] for e in self.maximum["errors"]], ["wizard_readback_failed"])
-        self.assertTrue(self.partial)
 
-    @unittest.expectedFailure
+    def test_r08_b2_unknown_maximum_rejected_before_write(self):
+        self.assertEqual([e["code"] for e in self.maximum["errors"]], ["host_support_unverified"])
+        self.assertFalse(self.maximum["readback"]["ran"])
+
     def test_r01_b1_matching_first_activation_reconciles(self):
-        self.assertEqual(self.activation["action"], "reconcile_activation")
+        self.assertEqual(self.activation["runner_binding"], "bound_scheduled")
+        self.assertEqual(self.activation["observed_host_status"]["status"], "ACTIVE")
 
-    @unittest.expectedFailure
     def test_r01_b1_hourly_stalls_request_pause(self):
-        self.assertIsNotNone(self.closeout["action_request"])
+        self.assertEqual(self.closeout["action_request"]["runner_id"], "probe")
 
-    @unittest.expectedFailure
     def test_r08_b2_rejected_effort_leaves_no_partial_state(self):
         self.assertFalse(self.partial)
 
@@ -161,19 +168,11 @@ class ValidatorControls(SharedObservations):
     def test_r02_r03_public_validator_and_single_verdict_control(self):
         self.assertEqual(self.clean_errors, [])
         self.assertEqual(self.clean_warnings, ["worktree_dirty"])
-        self.assertEqual(self.observed, {
-            "missing_review_artifact": ["review_artifact_missing"],
-            "stale_lifecycle_filename": ["roadmap_lifecycle_filename_mismatch"],
-            "mismatched_automation_status": [], "insufficient_verification_evidence": [],
-        })
         self.assertEqual(review_verdict("Verdict: delivered\n"), "delivered")
-        self.assertIsNone(self.verdict)
 
-    @unittest.expectedFailure
     def test_r02_b2_public_validator_rejects_all_four_by_exact_code(self):
         self.assertEqual(self.observed, self.EXPECTED)
 
-    @unittest.expectedFailure
     def test_r03_b2_runtime_accepts_equivalent_demo_declarations(self):
         self.assertEqual(self.verdict, "delivered")
 
@@ -200,12 +199,7 @@ class PreflightControls(SharedObservations):
 
     def test_r09_t10_real_request_and_prose_observations(self):
         self.assertEqual(self.requested, {"push_current_phase_branch": "ask"})
-        self.assertEqual(self.forbidden, {
-            "push_current_phase_branch": "ask", "destructive_filesystem_outside_phase_scope": "forbidden",
-        })
-        self.assertEqual(self.example, self.requested)
 
-    @unittest.expectedFailure
     def test_r09_b2_t10_non_goals_and_examples_are_not_requests(self):
         self.assertEqual((self.forbidden, self.example), ({}, {}))
 
