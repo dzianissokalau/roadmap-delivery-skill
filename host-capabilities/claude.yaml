@@ -10,14 +10,15 @@ contract:
     - Repository-local state, logs, reviews, alerts, and validation remain authoritative.
   parity_target: core_workflow_required_parity_with_host_specific_fallbacks
 runtime_boundary:
-  candidate_version: 0.3.0
-  python: ">=3.12,<3.13"
-  hook_executable: python3.12_on_host_path
+  candidate_version: 0.4.0
+  python: ">=3.11,<3.15"
+  qualified_pair: macOS_arm64_CPython_3.12.16_only
+  hook_executable: posix_sh_with_python_discovery
   hook_failure_policy_requires: Claude_Code_v2.1.295_or_later
   dependencies: stdlib_only
   locks: cooperative_posix_directory_locks
   tested_host_versions: none_offline_contracts_only
-  prompt_template_version: 3
+  prompt_template_version: 4
   policy_contract_version: 2
   semantic_evidence_version: 1
 capabilities:
@@ -58,7 +59,7 @@ capabilities:
     nightly_workflow: .github/workflows/host-smoke-nightly.yml workflow_dispatch opt-in
     live_binary_check: optional
     skip_reason_when_missing: claude_binary_not_found
-    guard: requires temporary CLAUDE_PLUGIN_DIR and --isolated-home
+    guard: requires temporary plugin via --plugin-dir and --isolated-home
     evidence:
       - scripts/host_smoke.py
       - tests/test_host_smoke.py

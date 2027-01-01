@@ -1,0 +1,3 @@
+Synthetic Phase 0 verification fixture, not a live execution receipt.
+validate: passed, exit 0
+git diff --check: passed, exit 0

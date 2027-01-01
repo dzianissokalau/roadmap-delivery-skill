@@ -52,14 +52,41 @@ class HostSmokeTests(unittest.TestCase):
             self.assertTrue(evidence["independent_agent"]["reason"])
             self.assertFalse(report["created_real_automation"])
 
+    def test_git_setup_ignores_external_index_worktree_and_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp)
+            index = outside / "unrelated-index"
+            index.write_bytes(b"sentinel")
+            config = outside / "unrelated-config"
+            config.write_text("[invalid")
+            for host in ("codex", "claude"):
+                with self.subTest(host=host):
+                    env = dict(os.environ, GIT_INDEX_FILE=str(index), GIT_DIR=str(outside / "git"),
+                               GIT_WORK_TREE=tmp, GIT_CONFIG_GLOBAL=str(config))
+                    result = self.run_smoke("--host", host, "--isolated-home", f"--{host}-binary",
+                                            "/missing-fixture-binary", "--json", env=env)
+                    self.assertEqual(result["offline_status"], "passed")
+                    self.assertEqual(result["live_status"], "skipped")
+                    self.assertEqual(index.read_bytes(), b"sentinel")
+                    self.assertEqual(config.read_text(), "[invalid")
+                    self.assertEqual(set(outside.iterdir()), {index, config})
+
     def test_ci_requires_offline_scenarios_on_supported_python(self):
         for name in ("ci.yml", "release-check.yml"):
             text = (REPO_ROOT / ".github/workflows" / name).read_text()
-            self.assertIn("python-version: '3.12'", text)
+            if name == "ci.yml":
+                self.assertIn("os: [ubuntu-latest, macos-latest]", text)
+                self.assertIn("python: ['3.11', '3.12', '3.13', '3.14']", text)
+                self.assertIn("runs-on: ${{ matrix.os }}", text)
+                self.assertIn("python-version: ${{ matrix.python }}", text)
+            else:
+                self.assertIn("python-version: '3.12'", text)
             step = text.split("- name: Run mandatory offline behavioral acceptance", 1)[1].split("- name:", 1)[0]
             self.assertNotIn("if:", step)
             self.assertIn("PIP_NO_INDEX: '1'", step)
-            for module in ("test_runtime_scenarios", "test_portable_install", "test_terminal_closeout", "test_runtime_migrations", "test_host_smoke"):
+            for module in ("test_runtime_scenarios", "test_portable_install", "test_terminal_closeout", "test_runtime_migrations",
+                           "test_host_smoke", "test_claude_hooks", "test_runtime_entrypoints",
+                           "test_baseline_regressions", "test_release_builder", "test_quality_gates"):
                 self.assertIn("tests." + module, step)
 
     def test_codex_smoke_reports_skipped_when_binary_is_missing(self):
@@ -103,7 +130,7 @@ class HostSmokeTests(unittest.TestCase):
                         "#!/usr/bin/env python3",
                         "import os",
                         "from pathlib import Path",
-                        "Path(os.environ['FAKE_CODEX_ENV_OUT']).write_text(",
+                        "Path(__file__).with_name('codex-home-used.txt').write_text(",
                         "    os.environ.get('CODEX_HOME', ''), encoding='utf-8'",
                         ")",
                         "print('usage: codex fake')",
@@ -115,7 +142,6 @@ class HostSmokeTests(unittest.TestCase):
             fake_codex.chmod(0o755)
             env = os.environ.copy()
             env["CODEX_HOME"] = str(active_home)
-            env["FAKE_CODEX_ENV_OUT"] = str(env_out)
 
             report = self.run_smoke(
                 "--host",
@@ -188,9 +214,13 @@ class HostSmokeTests(unittest.TestCase):
                         "#!/usr/bin/env python3",
                         "import os",
                         "from pathlib import Path",
-                        "Path(os.environ['FAKE_CLAUDE_ENV_OUT']).write_text(",
-                        "    os.environ.get('CLAUDE_PLUGIN_DIR', ''), encoding='utf-8'",
-                        ")",
+                        "import sys",
+                        "assert len(sys.argv) == 4 and sys.argv[1] == '--plugin-dir' and sys.argv[3] == '--help'",
+                        "assert 'CLAUDE_PLUGIN_DIR' not in os.environ and 'SENTINEL' not in os.environ",
+                        "root = Path(sys.argv[2])",
+                        "assert (root / '.claude-plugin/plugin.json').is_file()",
+                        "assert root.is_relative_to(Path.cwd())",
+                        "Path(__file__).with_name('claude-plugin-dir-used.txt').write_text(str(root))",
                         "print('usage: claude fake')",
                     ]
                 )
@@ -200,7 +230,7 @@ class HostSmokeTests(unittest.TestCase):
             fake_claude.chmod(0o755)
             env = os.environ.copy()
             env["CLAUDE_PLUGIN_DIR"] = str(active_plugin_dir)
-            env["FAKE_CLAUDE_ENV_OUT"] = str(env_out)
+            env["SENTINEL"] = "private"
 
             report = self.run_smoke(
                 "--host",
@@ -216,7 +246,8 @@ class HostSmokeTests(unittest.TestCase):
             self.assertEqual(report["live_status"], "passed")
             self.assertEqual(self.check_by_name(report, "claude_binary_help")["status"], "passed")
             used_plugin_dir = Path(env_out.read_text(encoding="utf-8"))
-            self.assertEqual(used_plugin_dir.name, "plugins")
+            self.assertEqual(used_plugin_dir.name, "roadmap-delivery")
+            self.assertFalse(used_plugin_dir.exists())
             self.assertNotEqual(str(used_plugin_dir), str(active_plugin_dir))
             self.assertEqual(list(active_plugin_dir.iterdir()), [])
 

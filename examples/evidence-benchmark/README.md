@@ -51,7 +51,7 @@ The measured result at implementation time is:
 
 ```text
 invalid advancement caught: 4 of 4
-invalid advancement caught by validation errors: 1
+invalid advancement caught by validation errors: 4
 evidence completeness score: 7 of 10
 clean-fixture false-positive warnings: 0
 ```

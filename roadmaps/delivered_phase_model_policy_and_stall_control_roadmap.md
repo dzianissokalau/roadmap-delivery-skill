@@ -7,6 +7,8 @@ Last updated: 2026-05-21
 Next action: Preserve final verification evidence; no phase work remains.
 Blocked by: None
 
+[Public delivery summary](../automation/phase-model-policy-and-stall-control/publication_review.md)
+
 ## Purpose
 
 This roadmap adds model-aware automation control to Roadmap Delivery Skill.
@@ -217,7 +219,7 @@ and stop conditions before implementation.
 ### Owned Files
 
 ```text
-roadmaps/in_progress_phase_model_policy_and_stall_control_roadmap.md
+roadmaps/delivered_phase_model_policy_and_stall_control_roadmap.md
 ```
 
 ### Implementation Steps
@@ -337,8 +339,8 @@ skill/roadmap-delivery-skill/references/model-policy-and-stall-control.md
 
 ```bash
 python3 -m unittest discover -s tests -v
-PYTHONPATH=/private/tmp/autonomous-roadmap-delivery-pyyaml \
-  python3 /Users/dzianissokalau/.codex/skills/.system/skill-creator/scripts/quick_validate.py \
+PYTHONPATH="$TMPDIR/autonomous-roadmap-delivery-pyyaml" \
+  python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" \
   skill/roadmap-delivery-skill
 ```
 
@@ -860,7 +862,7 @@ model-policy/stall-control update cleanly.
 README.md
 skill/roadmap-delivery-skill/SKILL.md
 skill/roadmap-delivery-skill/references/*.md
-roadmaps/in_progress_phase_model_policy_and_stall_control_roadmap.md
+roadmaps/delivered_phase_model_policy_and_stall_control_roadmap.md
 ```
 
 ### Implementation Steps

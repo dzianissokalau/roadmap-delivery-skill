@@ -49,6 +49,7 @@ class AdapterBuildSystemTests(unittest.TestCase):
         self.assertEqual(
             [item["path"] for item in claude["files"] if "/runtime/" not in item["path"] and "/scripts/" not in item["path"]],
             [
+                "LICENSE",
                 ".claude-plugin/plugin.json",
                 "README.md",
                 "skills/roadmap-delivery-skill/SKILL.md",

@@ -48,9 +48,12 @@
             "codex_thread",
             "webhook"
           ]
+        },
+        "metadata": {
+          "type": "object"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "defaults": {
       "type": "object",
@@ -65,9 +68,12 @@
         },
         "reasoning_effort": {
           "$ref": "#/$defs/reasoning_effort"
+        },
+        "metadata": {
+          "type": "object"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "phases": {
       "type": "object",
@@ -80,9 +86,12 @@
           },
           "reasoning_effort": {
             "$ref": "#/$defs/reasoning_effort"
+          },
+          "metadata": {
+            "type": "object"
           }
         },
-        "additionalProperties": true
+        "additionalProperties": false
       }
     },
     "adaptive_model_policy": {
@@ -140,19 +149,28 @@
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "metadata": {
+              "type": "object"
             }
           },
-          "additionalProperties": true
+          "additionalProperties": false
         },
         "floors": {
           "$ref": "#/$defs/model_target"
+        },
+        "metadata": {
+          "type": "object"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "policy_version": {
       "type": "string",
       "minLength": 1
+    },
+    "metadata": {
+      "type": "object"
     }
   },
   "$defs": {
@@ -203,10 +221,13 @@
         },
         "min_reasoning_effort": {
           "$ref": "#/$defs/reasoning_effort"
+        },
+        "metadata": {
+          "type": "object"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

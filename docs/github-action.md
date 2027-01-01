@@ -13,9 +13,11 @@ handled by `scripts/host_smoke.py` and the dispatch-only
 
 ## Source Of Truth
 
-The action delegates validation behavior to the repository CLI and helper
-scripts. It must not reimplement roadmap, state, review, privacy, adapter, or
-release validation logic in shell glue.
+Use Python 3.12 and a trusted copy of the complete framework. The composite
+runs `python3 -ISB` and loads the CLI from `$GITHUB_ACTION_PATH/../../../src`.
+The consumer needs no pip install, framework scripts or custom import path.
+Do not copy the action directory alone. Remote cross-repository `uses:`
+certification is pending Roadmap E1.
 
 Primary commands:
 
@@ -38,26 +40,27 @@ The default action mode is offline and must not require secrets.
 | `repo-root` | `.` | Repository checkout to validate. |
 | `roadmap-slug` | empty | Roadmap slug for validation and inspection. |
 | `automation-id` | empty | Saved automation id when readback is available. |
-| `roadmap-path` | empty | Explicit roadmap path retained as contract metadata for path-first validation. |
-| `automation-dir` | empty | Explicit repository-local automation artifact directory retained as contract metadata. |
+| `roadmap-path` | from state | Select a roadmap under the consumer root. A conventional filename can supply the slug. |
+| `automation-dir` | from slug | Select the directory under the consumer root containing `delivery_state.json`, logs and reviews. |
 | `strict` | `false` | Treat validation warnings as blocking when not allowed. |
 | `allow-warning` | empty | Comma or newline separated warning codes accepted for this run. |
-| `privacy-scan` | `true` | Run release privacy guardrails. |
-| `adapter-check` | `true` | Run adapter drift checks. |
+| `privacy-scan` | `auto` | Scan release inputs in the framework checkout. |
+| `adapter-check` | `auto` | Check adapter drift in the framework checkout. |
 | `release-check` | `false` | Run local release artifact checks without publication. |
-| `review-evidence` | `true` | Inspect review artifacts and phase-gate evidence. |
+| `review-evidence` | `true` | Report review status. Disabling reporting does not relax validation. |
 | `report-format` | `text` | `text` or `json` report output. |
-| `report-file` | empty | Optional file path for a copied action report. |
+| `report-file` | temporary | Explicit destination relative to the consumer root. |
 | `live-host-smoke` | `false` | Reserved action-level opt-in. Use the host-smoke workflow for current live Codex or Claude smoke evidence. |
 | `live-hosts` | empty | Reserved list such as `codex,claude`; current live smoke selection happens in the host-smoke workflow inputs. |
 
 Strict mode is opt-in. Future live-host inputs must stay opt-in. Missing live
 prerequisites must be reported as skipped, not passed.
 
-If neither `roadmap-slug` nor `automation-id` is provided, the action reports
-`validation-status=blocked` because the current CLI requires a concrete offline
-validation target. The `roadmap-path` and `automation-dir` inputs are contract
-metadata until future path-first CLI work supports them as validation targets.
+For custom layouts, pass `roadmap-path` and `automation-dir` together. Keep
+review references relative to the consumer root. Framework checks run only
+when that root is the checkout supplying the Action. In a separate consumer,
+`auto` reports `not-requested`; forcing a framework check with `true` fails
+with `framework_check_unavailable`.
 
 ## Outputs
 
@@ -66,18 +69,20 @@ metadata until future path-first CLI work supports them as validation targets.
 | `validation-status` | `passed`, `failed`, or `blocked`. |
 | `warnings-count` | Number of warning findings reported by the CLI. |
 | `errors-count` | Number of error findings reported by the CLI. |
-| `review-evidence-status` | `present`, `missing`, `not-requested`, or `blocked`. |
+| `review-evidence-status` | `present`, `missing`, `not_due`, `not-requested`, or `blocked`. |
 | `adapter-status` | `passed`, `failed`, or `not-requested`. |
 | `privacy-status` | `passed`, `failed`, or `not-requested`. |
 | `release-status` | `passed`, `failed`, or `not-requested`. |
-| `live-host-status` | `not-requested`, `skipped`, `passed`, or `failed`. |
+| `live-host-status` | `not-requested` or `skipped`. |
 | `skipped-live-hosts` | Comma separated host names skipped with reasons in the report. |
 | `report-file` | Path to the text or JSON report written by the action. |
 
 ## Failure Semantics
 
-The action must fail when required offline validation reports errors. Warnings
-fail only when strict mode or the selected CLI command treats them as blocking.
+New deliveries without a review due report `not_due`. Once a review is due,
+`last_review.file` must identify a matching Markdown review in this delivery's
+`reviews/` directory. Missing required evidence returns exit 1 with
+`review_artifact_missing`. Unallowed warnings block strict runs.
 
 The action must distinguish:
 
@@ -94,36 +99,23 @@ case may be folded into a generic offline validation pass.
 
 ## Workflow Shape
 
-The local action supports usage similar to:
+After checking out the consumer at `project` and a separately trusted framework
+at `tools/roadmap-delivery`, use these steps with read-only contents permission.
+Keep the validator outside the consumer's untrusted pull request.
 
 ```yaml
-name: Roadmap Delivery Validation
-
-on:
-  pull_request:
-
-permissions:
-  contents: read
-
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: ./.github/actions/roadmap-delivery-validate
-        with:
-          repo-root: .
-          roadmap-slug: example-roadmap
-          automation-id: example-roadmap-delivery
-          strict: 'true'
-          adapter-check: 'true'
-          privacy-scan: 'true'
+steps:
+  - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+    with:
+      python-version: '3.12'
+  - uses: ./tools/roadmap-delivery/.github/actions/roadmap-delivery-validate
+    with:
+      repo-root: project
+      roadmap-slug: example-roadmap
+      report-format: json
 ```
 
-Repository CI uses the delivered framework roadmap as an offline target. The
+Repository CI uses the demo as an offline target and checks the framework separately. The
 workflow allows only known local validation warnings such as missing saved
 automation config, current branch mismatch, and dirty worktree evidence from
 local phase delivery. This does not enable remote scheduled workflows or
@@ -142,25 +134,13 @@ reviewed together without treating skipped live smoke checks as passed.
 The action behavior is also available as a local CLI command:
 
 ```bash
-python3 -m roadmap_delivery.cli github-action \
-  --repo-root . \
-  --roadmap-slug example-roadmap \
-  --automation-id example-roadmap-delivery \
-  --strict \
-  --allow-warning missing_automation_config,current_branch_name_mismatch \
-  --adapter-check \
-  --privacy-scan \
-  --report-format json \
-  --report-file /tmp/roadmap-delivery-validate.json
+python3.12 -m roadmap_delivery.cli github-action \
+  --repo-root examples/demo-roadmap \
+  --roadmap-slug demo-roadmap \
+  --report-format json --json
 ```
 
-To use the local action in another repository before publication, copy or
-vendor `.github/actions/roadmap-delivery-validate`, install the package from
-source in the workflow, and pass that repository's own roadmap slug or
-automation id. For example, if this repository is vendored at
-`vendor/roadmap-delivery`, install that source path and use the action from
-that vendored directory. This does not require repository secrets or
-marketplace publication.
+Run this example from the trusted framework root. Keep reports private.
 
 ## Non-Goals
 

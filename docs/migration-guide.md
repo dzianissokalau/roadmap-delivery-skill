@@ -1,6 +1,6 @@
 # Migration Guide
 
-## Upgrade To The 0.3.0 Candidate
+## Upgrade An Existing Project
 
 Back up the complete installed package and repository state/journals. Select
 Python 3.12 first. Stage the complete Codex/Claude archive from the same release,
@@ -41,7 +41,7 @@ planning, an acknowledgement and a verified host effect are distinct outcomes.
 
 ## Versioned Saved-Prompt Upgrades
 
-Runtime contract versions record framework, prompt template (3), policy (2),
+Runtime contract versions record framework, prompt template (4), policy (2),
 and semantic progress evidence (1), with local-generation or verified-migration
 provenance. Installing an updated skill does not change saved prompts. New
 scaffolds keep configured model/reasoning null until real runner readback.
@@ -107,11 +107,79 @@ other settings are copied from fresh readback and preserved. Rollback needs
 separate direction-scoped authorization and verified readback, and records its
 own receipt rather than deleting history.
 
-Compatibility: Python 3.12, stdlib-only portable runtime, cooperative POSIX
+Keep each passing check's `command`, `status`, integer `exit_code` of zero,
+`log_path` and `log_sha256`. Existing final manifests may use the complete
+`log` and `sha256` pair instead. Both formats verify the local file.
+Do not mix pairs or backfill missing evidence from status labels.
+A separate finalization manifest must match the last delivered review's
+run ID and candidate digest (`inventory_sha256`).
+
+Compatibility: the install range is Python 3.11-3.14. Only macOS arm64 with
+CPython 3.12.16 has offline qualification for this candidate. The migration
+requires the stdlib-only portable runtime, cooperative POSIX
 directory locks, host compare-and-set/idempotency support. Digests detect local
 integrity changes; they do not authenticate an operator or prove external host
 behavior. Required tests use isolated fake hosts. Optional live migration and
 scheduler checks are skipped unless separately authorized and available.
+
+## Verify An Operator-Applied Change
+
+Keep the original JSON from `plan-migration` as `plan.json`. Treat it as
+private because it includes the saved prompt and settings. If an authorized
+operator or adapter applied the listed forward effects, request a new full
+snapshot with `evidence_kind` set by the scheduler adapter to
+`confirmed_by_host`. Obtain the expected opaque revision independently.
+
+```bash
+python3.12 -m roadmap_delivery.cli verify-migration --plan-file plan.json \
+  --runner-snapshot after.json --expected-revision "$REVISION" \
+  --policy-file automation/example/approval_policy.json --json
+```
+
+This read-only command checks the plan digest, original identity, resulting
+prompt, non-prompt settings and exact policy path and contents. A prompt change
+requires a new revision. Keep its verified receipt with the original plan.
+Use `record_verified_migration` under the project recording lock to retain the
+receipt in state. A bound runner refreshes all its settings fingerprints and
+observed revision together only after verification against the previous binding.
+Keep the migration journal beside its original policy, never on a symlink.
+A mismatch requires reconciliation before any retry. A local
+TOML file, an acknowledgement or a user report cannot verify the host.
+
+## Resume Activation And Delivery
+
+For a scheduled wizard setup, supply the ID and project from setup, and a
+fresh scheduler snapshot. Omit `--previous-revision` on first binding. For a
+previously bound PAUSED runner, wait for operator activation, then run
+
+```bash
+python3.12 -m roadmap_delivery.cli bind-runner --repo-root . --roadmap-slug example \
+  --automation-id "$ID" --project-id "$PROJECT" --runner-snapshot active.json \
+  --previous-revision "$PAUSED_REVISION" --expected-revision "$ACTIVE_REVISION" --json
+python3.12 -m roadmap_delivery.cli validate --repo-root . --roadmap-slug example --json
+```
+
+ACTIVE binding aligns the roadmap, guide, current review pointer and existing
+preflight files. It appends a receipt, replaces state last and preserves the
+attempt counters. A state-first prompt survives the rename unchanged. For an
+interrupted transition, retain `activation_pending.json` and rerun the same
+binding command with fresh readback of that revision. Unexpected files, a
+different revision or ambiguous legacy ownership require an operator decision.
+Keep historical log entries and any unrelated blocker intact.
+
+Use `progress --resolve-blocker --evidence-file repair.json` with the original
+cause and occurrence, or include that evidence with the active run outcome.
+The `alert` command writes under the same local lock as `progress`. Retry a
+busy writer with the same ID. Alerts, activation and passing an unchanged
+check cannot reset stalls. This lock covers cooperating writers in one
+worktree on a local POSIX filesystem.
+
+For a bound wizard project, pass `--runner-snapshot after.json` and
+`--expected-revision "$REVISION"` to `plan-retarget` after a separately
+authorized host update. Check `retarget.verified_revision` and the returned
+target before handing off. The planner preserves higher supported effort up
+to the cap and reports whether approval is already granted. Planning performs
+no host edits and never switches the current session.
 
 This guide is for moving an existing Codex-only roadmap delivery setup onto the
 framework core layout.

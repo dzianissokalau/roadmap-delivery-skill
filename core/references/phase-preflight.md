@@ -24,6 +24,11 @@ Check each future phase for:
 - finalization prerequisites such as deep review, promotion evidence, and
   terminal runner pause
 
+Check implementation steps, prerequisites, declared operations and verification
+commands, including fenced commands. Distinguish prohibitions and examples from
+affirmative actions. Treat a force push as forbidden even if ordinary pushes are
+delegated. Static preflight never grants permission to execute a command.
+
 Classify each finding as ready, needs mitigation, needs approval, forbidden, or
 unknown. Write a durable operator-action list that names the phase, missing
 prerequisite, approval operation, current decision, and mitigation. If the

@@ -1,13 +1,13 @@
 # Delivery State Template
 
-Use this template for `automation/<roadmap-slug>/delivery_state.json`.
+Use the wizard for actual runtime versions and model settings. This example illustrates `automation/<roadmap-slug>/delivery_state.json`.
 
 ```json
 {
   "schema_version": 1,
   "runtime_contract": {
     "schema_version": 1,
-    "versions": {"framework": "0.1.0", "prompt_template": 3, "policy": 2, "progress_evidence": 1},
+    "versions": {"framework": "0.4.0", "prompt_template": 4, "policy": 2, "progress_evidence": 1},
     "provenance": {"source": "local_generated", "runner_verified": false}
   },
   "migration_history": [],
@@ -40,10 +40,10 @@ Use this template for `automation/<roadmap-slug>/delivery_state.json`.
     "pause_automation_on_stall": true,
     "fallback_reason": null
   },
-  "required_model": "<required-model-or-null>",
-  "required_reasoning_effort": "<required-reasoning-or-null>",
-  "configured_automation_model": "<configured-model-or-null>",
-  "configured_automation_reasoning_effort": "<configured-reasoning-or-null>",
+  "required_model": null,
+  "required_reasoning_effort": null,
+  "configured_automation_model": null,
+  "configured_automation_reasoning_effort": null,
   "run_count": 0,
   "stalled_run_count": 0,
   "max_stalled_runs": 2,

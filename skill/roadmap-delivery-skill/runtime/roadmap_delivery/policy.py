@@ -173,10 +173,10 @@ def resolve_model_target(
             "errors": errors, "adjustments": adjustments, "host_support": support,
             "metadata_limits": limits, "reasoning_floor": REASONING_ORDER[floor_rank],
             "reasoning_cap": cap, "policy_fingerprint": policy_fingerprint(policy)}
+# A delivered phase remains subject to its review gate. Only roadmap completion stops delivery.
 COMPLETED_STATUSES = {
     "complete",
     "completed",
-    "delivered",
     "completed-pending-pause",
     "completed_pending_pause",
     "all-phases-complete",
@@ -310,7 +310,7 @@ def manual_activation_reconciliation(
         "complete": complete,
         "recommended_action": (
             "Record manual/operator activation acceptance, update durable status surfaces to ACTIVE, "
-            "clear blocked_reason after validation, reset stalled counters, and resume the current phase."
+            "preserve run and stall counters, and verify the original blocker before resuming."
             if available
             else None
         ),

@@ -2,6 +2,48 @@
 
 All notable local framework release changes are recorded here.
 
+## 0.4.0 - Local candidate
+
+- Bind scheduled wizard output to verified runner and project identity. Keep
+  manual and offline inspection usable without scheduler access.
+- Validate setup before writing. Share review parsing and track one outcome per
+  attempt. Recover interrupted activation and preserve the original blocker.
+- Separate phase acceptance, final review, host pause evidence and promotion.
+- Preserve verified runner settings across model and prompt changes. Check
+  protected operations throughout actionable phase sections.
+- Verify earlier phase reviews after lifecycle renames and require complete
+  acceptance after interrupted or incremental work.
+- Detect roadmaps across path formats. Scope Claude hooks to local delivery
+  state and discover Python without requiring a specific executable name.
+
+### Compatibility Notes
+
+Explicit verification checks now require a zero exit code and a local log
+with its SHA-256 digest. Legacy output-only final records remain supported.
+
+The installation range is Python 3.11 through 3.14 on POSIX. Only CPython
+3.12.16 on macOS arm64 is qualified offline. See the
+[0.4.0 notes](docs/release-notes-0.4.0.md) before upgrading.
+
+## 0.3.1 - Local candidate
+
+- Use the committed demo for CI and synthetic projects for regression tests.
+  The local Action checks required review evidence from a separate consumer.
+- Keep historical run files private in the candidate. Earlier Git revisions
+  still contain local paths. Back up older checkouts before updating.
+- Ship the project license at both package roots and in all six archives.
+  Check version metadata, release notes and generated resources before building.
+- Add a focused contributor workflow and exercise a real offline editable install.
+- Require host evidence for a confirmed pause. Keep operator observations separate.
+- Isolate runner fixtures, align Action and quickstart examples with the CLI,
+  and accept safe tar directory markers during bundle scans.
+
+### Compatibility Notes
+
+Python 3.12 and a cooperative POSIX workspace remain required. Remote Action
+qualification (E1) and six known runtime regression cases (B1/B2) remain open.
+See the [0.3.1 notes](docs/release-notes-0.3.1.md) before testing an upgrade.
+
 ## 0.3.0 - 2026-10-14
 
 Source version for runtime reliability and portable installation. Tagged release

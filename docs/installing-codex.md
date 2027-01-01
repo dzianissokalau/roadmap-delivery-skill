@@ -12,8 +12,9 @@ status. See `docs/trademark-and-licensing.md` for the full boundary.
 
 ## Portable Runtime And Python Migration
 
-This package now requires **Python 3.12** (`>=3.12,<3.13`). The previous
-Python 3.9+ declaration is retired for installed runtime execution. Python 3.12
+The 0.4.0 installer accepts Python 3.11 through 3.14 (`>=3.11,<3.15`).
+Only macOS arm64 with CPython 3.12.16 is qualified offline. Other pairs
+remain unverified. See [compatibility](compatibility.md). Python 3.12
 provides the TOML parser in its standard library; no pip, tomli, network download,
 or globally installed Python library is required by a skill-directory install.
 Use a local Python 3.12 interpreter explicitly when `python3` selects an older
@@ -66,7 +67,7 @@ export BUILD_PYTHON=/path/to/python3.12-with-local-build-tools
 
 The build backend is an explicit build-time prerequisite, not a hidden runtime
 dependency. If absent, provision it separately before installation; fixtures
-never download it. The supported Python 3.12 runtime is tested with site packages
+never download it. The reference Python 3.12 runtime is tested with site packages
 disabled for skill/release installs and a fresh venv for local CLI installation.
 Other Python versions are outside the current verified portable support range.
 
@@ -80,7 +81,7 @@ install:
 export SMOKE_HOME="$(mktemp -d)"
 python3 scripts/build_release.py --output-dir dist --json
 mkdir -p "$SMOKE_HOME/.codex/skills/roadmap-delivery-skill"
-tar -xzf dist/roadmap-delivery-codex-skill-0.3.0.tar.gz \
+tar -xzf dist/roadmap-delivery-codex-skill-0.4.0.tar.gz \
   -C "$SMOKE_HOME/.codex/skills/roadmap-delivery-skill" \
   --strip-components=1
 ```
@@ -116,7 +117,7 @@ sync an installed skill, or use credentials.
 
 | Area | Codex package evidence |
 |---|---|
-| Required metadata | `skill/roadmap-delivery-skill/SKILL.md` declares the skill name and description; release notes and the release manifest record version `0.3.0`, Apache-2.0 licensing, checksums, and package identity. |
+| Required metadata | `skill/roadmap-delivery-skill/SKILL.md` declares the skill name and description; release notes and the release manifest record version `0.4.0`, Apache-2.0 licensing, checksums, and package identity. |
 | Package contents | `SKILL.md`, `agents/openai.yaml`, canonical `references/`, and helper `scripts/` are generated from adapter metadata and checked by `python3 scripts/build_adapters.py --adapter codex --check`. |
 | Compatibility limits | Support is limited to file-backed roadmap artifacts, local helper scripts, saved automation readback when available, and documented Codex runner behavior. Optional live `codex --help` does not prove full host feature parity. |
 | Privacy limits | Release-bound packages must exclude `automation/`, `roadmaps/`, `.git/`, `.codex/`, local alerts, review transcripts, private paths, and credentials; run `python3 scripts/check_release_privacy.py --repo-root .`. |
@@ -145,7 +146,7 @@ and extract the Codex package into the same isolated package directory:
 ```bash
 python3 scripts/build_release.py --output-dir dist --json
 mkdir -p "$SMOKE_HOME/.codex/skills/roadmap-delivery-skill"
-tar -xzf dist/roadmap-delivery-codex-skill-0.3.0.tar.gz \
+tar -xzf dist/roadmap-delivery-codex-skill-0.4.0.tar.gz \
   -C "$SMOKE_HOME/.codex/skills/roadmap-delivery-skill" \
   --strip-components=1
 ```

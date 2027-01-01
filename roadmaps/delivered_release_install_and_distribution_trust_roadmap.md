@@ -7,6 +7,8 @@ Next action: Run the final deep-review prompt from the GitHub review branch,
 then make separate human merge and publication decisions.
 Blocked by: None.
 
+[Public delivery summary](../automation/release-install-and-distribution-trust/publication_review.md)
+
 ## Purpose
 
 This roadmap turns the review recommendations about release trust,
@@ -212,8 +214,7 @@ git diff --check
 ### Delivery Evidence
 
 - Delivered on 2026-06-02.
-- Review:
-  `automation/release-install-and-distribution-trust/reviews/release-install-and-distribution-trust-phase-0-review-iteration-2.md`
+- [Public review summary](../automation/release-install-and-distribution-trust/publication_review.md)
 - Required verification passed:
   `python3 scripts/build_release.py --check`,
   `python3 scripts/check_release_privacy.py --repo-root .`,
@@ -295,8 +296,7 @@ git diff --check
 ### Delivery Evidence
 
 - Delivered on 2026-06-02.
-- Review:
-  `automation/release-install-and-distribution-trust/reviews/release-install-and-distribution-trust-phase-1-review-iteration-1.md`
+- [Public review summary](../automation/release-install-and-distribution-trust/publication_review.md)
 - Required verification passed:
   `python3 scripts/build_adapters.py --check --json`,
   `python3 scripts/build_release.py --check`,
@@ -387,8 +387,7 @@ git diff --check
 ### Delivery Evidence
 
 - Delivered on 2026-06-02.
-- Review:
-  `automation/release-install-and-distribution-trust/reviews/release-install-and-distribution-trust-phase-2-review-iteration-1.md`
+- [Public review summary](../automation/release-install-and-distribution-trust/publication_review.md)
 - Required verification passed:
   `python3 scripts/build_release.py --check --json`,
   `python3 scripts/check_release_privacy.py --repo-root .`,
@@ -485,8 +484,7 @@ git diff --check
 ### Delivery Evidence
 
 - Delivered on 2026-06-02.
-- Review:
-  `automation/release-install-and-distribution-trust/reviews/release-install-and-distribution-trust-phase-3-review-iteration-1.md`
+- [Public review summary](../automation/release-install-and-distribution-trust/publication_review.md)
 - Required verification passed:
   `python3 scripts/build_adapters.py --check --json`,
   `python3 scripts/build_release.py --check --json`,
@@ -571,8 +569,7 @@ git diff --check
 ### Delivery Evidence
 
 - Delivered on 2026-06-02.
-- Review:
-  `automation/release-install-and-distribution-trust/reviews/release-install-and-distribution-trust-phase-4-review-iteration-1.md`
+- [Public review summary](../automation/release-install-and-distribution-trust/publication_review.md)
 - Required verification passed:
   `python3 -m unittest tests.test_quality_gates -v` and `git diff --check`.
 - Added issue templates for bug reports, installation help, roadmap requests,
@@ -669,10 +666,8 @@ git diff --check
 ### Delivery Evidence
 
 - Delivered on 2026-06-02.
-- Review:
-  `automation/release-install-and-distribution-trust/reviews/release-install-and-distribution-trust-phase-5-review-iteration-1.md`
-- Final deep-review prompt:
-  `automation/release-install-and-distribution-trust/final-deep-review-prompt.md`
+- [Public review summary](../automation/release-install-and-distribution-trust/publication_review.md)
+- The final review prompt is retained privately.
 - Required verification passed:
   `python3 -m unittest discover -s tests -v`,
   `python3 scripts/build_adapters.py --check --json`,
@@ -690,10 +685,6 @@ git diff --check
   `PAUSED`.
 - GitHub review branch:
   https://github.com/dzianissokalau/roadmap-delivery-skill/tree/codex/release-install-and-distribution-trust-phase-5
-- Direct final deep-review prompt:
-  https://github.com/dzianissokalau/roadmap-delivery-skill/blob/codex/release-install-and-distribution-trust-phase-5/automation/release-install-and-distribution-trust/final-deep-review-prompt.md
-- External deep-review result:
-  `automation/release-install-and-distribution-trust/reviews/release-install-and-distribution-trust-final-deep-review-external.md`
 - External deep-review verdict: `ready-for-human-merge-review`.
 - External deep-review fixes: generated `.egg-info` / `.dist-info` metadata is
   excluded from source archives, and operator-local workspace paths are

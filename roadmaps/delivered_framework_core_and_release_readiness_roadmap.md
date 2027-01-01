@@ -8,6 +8,8 @@ publication, and installed-skill synchronization human-approved.
 Blocked by: None for roadmap delivery closeout; promotion remains a separate
 human-approved decision.
 
+[Public delivery summary](../automation/framework-core-and-release-readiness/publication_review.md)
+
 ## Purpose
 
 This roadmap turns Roadmap Delivery Skill from a Codex skill snapshot into a
@@ -29,12 +31,12 @@ This roadmap focuses on non-marketing improvements:
 Claude and broader host support are handled by the companion roadmap:
 
 ```text
-roadmaps/in_progress_multi_host_adapter_and_claude_plugin_roadmap.md
+roadmaps/delivered_multi_host_adapter_and_claude_plugin_roadmap.md
 ```
 
 ## Automation Artifacts
 
-Phase-gated delivery artifacts for this roadmap live under:
+Local run records stay private under the following directory.
 
 ```text
 automation/framework-core-and-release-readiness/
@@ -239,7 +241,7 @@ what backward compatibility must be preserved.
 ### Owned Files
 
 ```text
-roadmaps/in_progress_framework_core_and_release_readiness_roadmap.md
+roadmaps/delivered_framework_core_and_release_readiness_roadmap.md
 README.md
 ```
 
@@ -423,7 +425,7 @@ skill/roadmap-delivery-skill/scripts/inspect_delivery_state.py
 ```bash
 python3 -m unittest discover -s tests -v
 python3 skill/roadmap-delivery-skill/scripts/validate_delivery_artifacts.py \
-  --repo-root /Users/dzianissokalau/Documents/projects/roadmap-delivery-automation \
+  --repo-root . \
   --roadmap-slug phase-model-policy-and-stall-control \
   --automation-id phase-model-policy-and-stall-control \
   --json
@@ -552,7 +554,7 @@ tests/test_cli.py
 python3 -m unittest discover -s tests -v
 python3 -m roadmap_delivery.cli version
 python3 -m roadmap_delivery.cli validate \
-  --repo-root /Users/dzianissokalau/Documents/projects/roadmap-delivery-automation \
+  --repo-root . \
   --roadmap-slug phase-model-policy-and-stall-control \
   --automation-id phase-model-policy-and-stall-control \
   --json
@@ -613,8 +615,8 @@ scripts/build_codex_package.py
 ```bash
 python3 scripts/build_codex_package.py --check
 python3 -m unittest discover -s tests -v
-PYTHONPATH=/private/tmp/autonomous-roadmap-delivery-pyyaml \
-  python3 /Users/dzianissokalau/.codex/skills/.system/skill-creator/scripts/quick_validate.py \
+PYTHONPATH="$TMPDIR/autonomous-roadmap-delivery-pyyaml" \
+  python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" \
   skill/roadmap-delivery-skill
 ```
 
@@ -876,7 +878,7 @@ multi-host adapter work.
 README.md
 docs/
 roadmaps/delivered_framework_core_and_release_readiness_roadmap.md
-roadmaps/in_progress_multi_host_adapter_and_claude_plugin_roadmap.md
+roadmaps/delivered_multi_host_adapter_and_claude_plugin_roadmap.md
 automation/README.md
 ```
 

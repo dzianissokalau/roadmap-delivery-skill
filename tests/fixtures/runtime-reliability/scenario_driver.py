@@ -24,7 +24,6 @@ from roadmap_delivery.approval import default_approval_policy
 from roadmap_delivery.cli import main
 from roadmap_delivery.migrations import LEGACY_PROMPTS, plan_migration, render_prompt, resume_migration
 from roadmap_delivery.policy import has_state_resolved_roadmap_guard, has_hard_stop_guard, has_blocked_remediation_guard
-from roadmap_delivery.scaffold import ScaffoldOptions, build_scaffold_plan, apply_scaffold_plan
 from roadmap_delivery.state import load_json_object, write_json_object
 from roadmap_delivery.toml import parse_toml
 
@@ -43,11 +42,6 @@ def state():
     return load_json_object(path)
 
 
-def update(**changes):
-    value = state(); value.update(changes); save(path, value)
-    return value
-
-
 def sha(target):
     return hashlib.sha256(target.read_bytes()).hexdigest()
 
@@ -64,7 +58,7 @@ class FakeScheduler:
         assert runner_id == self.data["config"]["id"]
         self.data["reads"] += 1; self.persist()
         return automation.runner_snapshot(self.data["config"], source="offline scenario scheduler double",
-                                          revision=str(self.data["revision"]))
+                                          revision=str(self.data["revision"]), evidence_kind="confirmed_by_host")
 
     def apply(self, request):
         if request["request_id"] in self.data["applied"]:
@@ -91,21 +85,43 @@ def cli(*args):
     return code, json.loads(output.getvalue())
 
 
-def setup():
-    root.mkdir(parents=True, exist_ok=True)
-    plan = build_scaffold_plan(ScaffoldOptions(root, "scenario", automation_id="scenario",
-        initial_model="fixture-model", reasoning_effort="high", initial_phase="Phase 0 - Fixture"))
-    assert not plan["errors"], plan
-    apply_scaffold_plan(plan)
-    assert state()["configured_automation_model"] is None and state()["configured_automation_reasoning_effort"] is None
+def setup(*flags):
+    subprocess.run(["git", "init", "-q", "-b", "codex/scenario-phase-0"], cwd=root, check=True)
+    code, report = cli("wizard", "--repo-root", str(root), "--roadmap-slug", "scenario",
+                       "--automation-id", "scenario", "--initial-model", "fixture-model",
+                       "--project-id", str(root), "--reasoning-effort", "xhigh",
+                       "--cadence", "hourly", "--write", "--json", *flags)
+    assert code == 0 and state()["runner_binding"] == "pending_setup", report
     config = {"id": "scenario", "status": "ACTIVE", "model": "fixture-model", "reasoning_effort": "xhigh",
-        "prompt": render_prompt("scenario"), "rrule": "FREQ=HOURLY", "execution_environment": "local",
+        "prompt": report["preview"]["automation"]["prompt"], "rrule": "FREQ=HOURLY", "execution_environment": "local",
         "cwds": [str(root)], "target": {"type": "project", "project_id": str(root)},
         "notificationPolicy": "failed_runs_only", "unknown": {"retained": [1, True, "value"]}}
     save(host_path, {"config": config, "revision": 1, "requests": [], "applied": [], "reads": 0})
-    update(automation={"id": "scenario", "kind": "cron", "project_id": str(root), "cwd": str(root),
-        "execution_environment": "local", "status": "PAUSED"}, configured_automation_status="PAUSED",
-        required_model="fixture-model", required_reasoning_effort="high")
+    return FakeScheduler()
+
+
+def isolated_control(*, policy=None, stalled=False, blocked=False):
+    """Standalone fault/legacy input. Never use or modify wizard output here."""
+    directory.mkdir(parents=True)
+    config = {"id": "scenario", "status": "ACTIVE", "model": "fixture-model", "reasoning_effort": "xhigh",
+              "prompt": render_prompt("scenario"), "execution_environment": "local", "cwds": [str(root)],
+              "target": {"type": "project", "project_id": str(root)}}
+    save(host_path, {"config": config, "revision": 1, "requests": [], "applied": [], "reads": 0})
+    if policy is not None:
+        save(directory / "approval_policy.json", policy)
+    (directory / "delivery_log.md").write_text("# Isolated fault control\n")
+    (directory / "review.md").write_text("Verdict: delivered\n")
+    (directory / "packet.md").write_text("Review all phases independently.\n")
+    (root / "verification.txt").write_text("Independent terminal fixture.\n")
+    save(path, dict(schema_version=1, roadmap_slug="scenario", roadmap="roadmaps/scenario.md",
+         current_phase="Phase 0 - Fixture", status="blocked" if stalled or blocked else "completed_pending_pause",
+         all_phases_complete=not (stalled or blocked), run_count=2 if stalled else 0, stalled_run_count=2 if stalled else 0,
+         blocked_reason="Original fixture blocker" if stalled else "Missing fixture input" if blocked else None,
+         automation=dict(id="scenario", kind="cron", cwd=str(root), project_id=str(root),
+                         execution_environment="local", status="ACTIVE"),
+         last_verification=dict(status="passed", output_file="verification.txt"),
+         last_review=dict(verdict="delivered", file="automation/scenario/review.md"),
+         final_deep_review_prompt_prepared=True, final_deep_review_prompt_file="automation/scenario/packet.md"))
     return FakeScheduler()
 
 
@@ -123,9 +139,12 @@ def runner(host):
 def activate(host):
     policy = load_json_object(directory / "approval_policy.json")
     observed = runner(host)
-    decision = control.decide_control(state(), policy, {"prerequisites_passed": True}, observed)
-    assert decision["reason_code"] == "intentional_operator_activation", decision
-    update(configured_automation_status="ACTIVE", automation={**state()["automation"], "status": "ACTIVE"})
+    snapshot = root / "observed.json"
+    save(snapshot, host.readback("scenario"))
+    code, bound = cli("bind-runner", "--repo-root", str(root), "--roadmap-slug", "scenario",
+                      "--automation-id", "scenario", "--project-id", str(root),
+                      "--runner-snapshot", str(snapshot), "--expected-revision", "1", "--json")
+    assert code == 0 and bound["status"] == "bound", bound
     decision = control.decide_control(state(), policy, {"prerequisites_passed": True}, observed)
     assert decision["extract_phase"] and decision["result"] == "ready", decision
     return decision
@@ -137,7 +156,19 @@ def evidence(kind="accepted_phase_work", criterion="C-fixture", increment="work-
                                   capture_output=True, text=True, timeout=10)
     assert verification.returncode == 0 and verification.stdout == "fixture acceptance passed\n", verification.stderr
     check = root / "verification.txt"; check.write_text(verification.stdout)
-    review = directory / "review.md"; review.write_text(f"Verdict: delivered\n{criterion}: accepted\n")
+    phase = state()["current_phase"]
+    run = state()["active_run"]["run_id"]
+    roadmap = state()["roadmap"]
+    review = directory / "reviews" / f"{run}.md"
+    review.parent.mkdir(exist_ok=True)
+    review.write_text(f"Roadmap: {roadmap}\nPhase: {phase}\nReviewed at: 2026-01-01T00:00:00Z\n"
+                      f"Provenance: separate_agent\nVerdict: delivered\n{criterion}: accepted\n")
+    source = (root / roadmap).read_text() if (root / roadmap).exists() else ""
+    contract = source[source.index("## " + phase):] if source else ""
+    receipt = dict(provenance="separate_agent", actor="fake-reviewer", executor="fake-author",
+                   source="dispatcher", dispatch_id="fake-dispatch", run_id=run, phase=phase,
+                   contract_digest=hashlib.sha256(contract.encode()).hexdigest(), sha256=sha(review),
+                   candidate_digest=automation.config_revision({"work.py": sha(artifact)}))
     item = {"schema_version": 1, "phase": state()["current_phase"], "kind": kind,
         "previous": {"status": "unmet"}, "current": {"status": "accepted", "artifact": "work.py", "artifact_sha256": sha(artifact)}}
     if kind == "accepted_phase_work":
@@ -148,45 +179,35 @@ def evidence(kind="accepted_phase_work", criterion="C-fixture", increment="work-
         item["current"]["status"] = "resolved"
     verifier = root / "verifier.json"
     save(verifier, {"schema_version": 1, "result": "verified", "evidence": [item],
-        "check": {"path": "verification.txt", "sha256": sha(check), "result": "passed"},
-        "review": {"path": str(review.relative_to(root)), "sha256": sha(review)}})
+        "check": {"path": "verification.txt", "sha256": sha(check), "result": "passed", "command": "python -I -S work.py", "exit_code": 0},
+        "acceptance_passed": True,
+        "review": {"path": str(review.relative_to(root)), "sha256": sha(review),
+                   "provenance": "separate_agent", "attestation": receipt}})
     return [{**item, "verifier": {"path": "verifier.json", "sha256": sha(verifier)}}]
 
 
-def terminal():
-    # Terminal-only failure fixtures supply upstream evidence. The complete
-    # workflow retains the actual fixture command output created by evidence().
-    if not (root / "verification.txt").exists():
-        (root / "verification.txt").write_text("Offline supplied terminal fixture evidence\n")
-    (directory / "review.md").write_text("Verdict: delivered\n")
-    (directory / "final-deep-review.md").write_text("Review all delivered fixture phases independently.\n")
-    update(status="completed_pending_pause", all_phases_complete=True, current_phase="finalization",
-        last_verification={"status": "passed", "output_file": "verification.txt"},
-        last_review={"verdict": "delivered", "file": "automation/scenario/review.md"},
-        final_deep_review_prompt_prepared=True, final_deep_review_prompt_file="automation/scenario/final-deep-review.md")
+def prepare_terminal(*flags):
+    host = setup(*flags)
+    activate(host)
+    args = ("--repo-root", str(root), "--roadmap-slug", "scenario", "--json", "--run-id", "accepted-run")
+    code, started = cli("progress", *args, "--start-run", "--owned-file", "work.py")
+    assert code == 0 and started["started"]
+    save(root / "events.json", evidence())
+    code, outcome = cli("progress", *args, "--record-run", "--evidence-file", str(root / "events.json"))
+    assert code == 0 and outcome["progress_detected"] and state()["run_count"] == 1
+    code, duplicate = cli("progress", *args, "--record-run")
+    assert code == 0 and duplicate["duplicate"] and state()["run_count"] == 1
+    return host
 
 
 def full():
-    host = setup(); activate(host)
-    run_id = "accepted-run"
-    started = progress.start_run(root, path, run_id, owned_files=["work.py"])
-    assert started["started"]
-    ev = evidence()
-    outcome = progress.record_run_result(root, path, run_id=run_id, semantic_evidence=ev)
-    assert outcome["progress_detected"] and state()["run_count"] == 1
-    duplicate = progress.record_run_result(root, path, run_id=run_id)
-    assert duplicate["duplicate"] and state()["run_count"] == 1
-    policy = load_json_object(directory / "approval_policy.json")
-    incomplete = control.decide_control(state(), policy, {"prerequisites_passed": True}, runner(host), event="advance_phase")
-    assert incomplete["reason_code"] == "delivery_gate_incomplete"
-    phase = state()["current_phase"]
-    accepted = control.decide_control(state(), policy, {"prerequisites_passed": True, "review_verdict": "delivered",
-        "acceptance_passed": True, "verification_passed": True, "review_fresh": True,
-        "review_file": "automation/scenario/review.md", "review_phase": phase}, runner(host), event="advance_phase")
-    assert accepted["action"] == "prepare_finalization" and not accepted["extract_phase"]
-    update(**accepted["proposed_state_changes"]); terminal()
+    host = prepare_terminal()
     before = copy.deepcopy(host.data["config"])
-    pending = automation.resume_terminal_closeout(root, path, observed=host.readback("scenario"))
+    snapshot_path = root / "observed.json"
+    code, pending = cli("terminal-closeout", "--repo-root", str(root), "--state-file", str(path),
+                        "--runner-snapshot", str(snapshot_path), "--finalize-run", "accepted-run", "--json")
+    assert code == 4 and pending["pause_outcome"] == "requested", pending
+    assert state()["current_phase"] == "finalization" and state()["final_deep_review_status"] == "prompt-prepared"
     assert not pending["completion_claim"] and pending["receipt"] is None
     host.pause_status_only(pending["action_request"])
     snapshot_path = root / "observed.json"; save(snapshot_path, host.readback("scenario"))
@@ -207,8 +228,7 @@ def full():
 
 
 def blockers(repair=False):
-    host = setup(); activate(host)
-    update(status="blocked", blocked_reason="Missing fixture input")
+    host = isolated_control(policy=default_approval_policy(), blocked=True)
     policy = load_json_object(directory / "approval_policy.json")
     first = control.decide_control(state(), policy, {"blocker_class": "local-repairable"}, runner(host))
     assert first["action"] == "repair_blocker" and not first["extract_phase"]
@@ -216,9 +236,9 @@ def blockers(repair=False):
     result = progress.record_run_result(root, path, run_id="run-1")
     assert result["stalled_run_count"] == 1 and state()["blocked_reason"] == "Missing fixture input", "regression-probe:R1:" + json.dumps(result)
     # Fresh log/review names and harmless bookkeeping must not reset progress.
-    (directory / "delivery_log.md").write_text("Another retry with a new timestamp\n")
+    with (directory / "delivery_log.md").open("a") as log:
+        log.write("Another retry with a new timestamp\n")
     (directory / "review-2.md").write_text("Verdict: blocked\nSame missing input\n")
-    update(last_review={"file": "automation/scenario/review-2.md", "verdict": "blocked"}, updated_at="later")
     progress.start_run(root, path, "run-2", owned_files=["work.py"])
     if repair:
         result = progress.record_run_result(root, path, run_id="run-2", semantic_evidence=evidence("blocker_resolved"))
@@ -288,8 +308,8 @@ def mutation(regression):
 def regression_probe(regression):
     if regression == "R1":
         return blockers()
-    host = setup(); activate(host)
     if regression == "R3":
+        host = isolated_control(policy=default_approval_policy())
         host.data["config"]["prompt"] = render_prompt("scenario", LEGACY_PROMPTS["9c0d7ae^"], roadmap=state()["roadmap"])
         host.persist()
         before = copy.deepcopy(host.data["config"])
@@ -304,7 +324,6 @@ def regression_probe(regression):
                                     policy_path=directory / "approval_policy.json")
         assert migrated["status"] == "verified", migrated
         assert host.data["config"] == {**before, "prompt": render_prompt("scenario")}
-        terminal()
         closed = automation.resume_terminal_closeout(root, path, adapter=host)
         assert closed["receipt"] and closed["receipt"]["paused"] and closed["completion_claim"], "regression-probe:R3:" + json.dumps(closed)
     elif regression == "R4":
@@ -318,12 +337,11 @@ def regression_probe(regression):
         assert result["paused"], "regression-probe:R4:" + json.dumps(result)
         assert parse_toml(config_path.read_text()) == {**before, "status": "PAUSED"}
     elif regression == "R5":
-        terminal()
-        policy = default_approval_policy("delegated_delivery", pause_on_completion=False, pause_on_stall=False)
-        save(directory / "approval_policy.json", policy)
-        closed = automation.resume_terminal_closeout(root, path, adapter=host)
+        host = prepare_terminal("--approval-mode", "delegated_delivery", "--no-pause-on-completion", "--no-pause-on-stall")
+        closed = automation.resume_terminal_closeout(root, path, adapter=host, finalize_run="accepted-run")
         assert closed["status"] == "disabled" and not host.data["requests"] and not closed["completion_claim"], "regression-probe:R5:" + json.dumps(closed)
     elif regression == "R6":
+        host = setup(); activate(host)
         policy = load_json_object(directory / "phase_model_policy.json")
         policy["adaptive_model_policy"] = {"enabled": True, "floors": {"min_reasoning_effort": "high"},
             "caps": {"allowed_models": ["fixture-model"], "max_reasoning_effort": "xhigh"},
@@ -378,7 +396,7 @@ def journal_recovery():
     assert path.read_bytes() == before
     progress.record_run_result(root, path, run_id="writer-one")
     assert state()["run_count"] == 3
-    terminal(); host.persist()
+    host.persist()
     request = automation.prepare_pause_request(host.readback("scenario"), {"id": "scenario"}, "stale-request")
     host.data["config"]["notificationPolicy"] = "human-preference"; host.data["revision"] += 1; host.persist()
     try:
@@ -392,20 +410,14 @@ def journal_recovery():
 
 
 def policy_cross():
-    host = setup(); activate(host)
     stalled = inputs.get("stalled", False)
-    if stalled:
-        update(status="blocked", blocked_reason="Original fixture blocker", stalled_run_count=2, run_count=2)
-    else:
-        terminal()
     mode = inputs["mode"]
-    if mode == "missing":
-        (directory / "approval_policy.json").unlink()
-    else:
+    policy = None
+    if mode != "missing":
         policy = default_approval_policy(mode, {"pause_saved_automation": True} if mode == "custom" else None)
         if inputs["optout"]:
             policy["pause_automation_on_stall" if stalled else "pause_automation_on_completion"] = False
-        save(directory / "approval_policy.json", policy)
+    host = isolated_control(policy=policy, stalled=stalled)
     result = automation.resume_terminal_closeout(root, path, adapter=host)
     disabled = mode != "missing" and inputs["optout"]
     assert result["status"] == ("disabled" if disabled else "paused"), result
@@ -428,12 +440,12 @@ elif action == "regression":
     with mutation(regression) if inputs.get("mutate") else contextlib.nullcontext():
         result = regression_probe(regression)
 elif action == "prepare-terminal":
-    setup(); terminal(); result = {"state": state()}
+    prepare_terminal(); result = {"state": state()}
 elif action == "closeout":
     def crash(point):
         if point == inputs.get("failpoint"):
             raise RuntimeError("scenario-crash:" + point)
-    result = automation.resume_terminal_closeout(root, path, adapter=FakeScheduler(), failpoint=crash)
+    result = automation.resume_terminal_closeout(root, path, adapter=FakeScheduler(), failpoint=crash, finalize_run="accepted-run")
 else:
     raise ValueError(action)
 result["origins"] = origins()

@@ -18,6 +18,18 @@ HOOK_SCRIPT = DIST_ROOT / "hooks" / "roadmap_delivery_safety.py"
 class ClaudeHookTests(unittest.TestCase):
     maxDiff = None
 
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        self.add_state(self.project)
+
+    def add_state(self, root):
+        state = root / "automation/example/delivery_state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"status": "blocked", "roadmap_slug": "example",
+                                     "blocked_reason": "missing evidence"}))
+
     def run_build_check(self):
         proc = subprocess.run(
             [
@@ -38,7 +50,7 @@ class ClaudeHookTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         return json.loads(proc.stdout)
 
-    def run_hook(self, mode, payload, *, cwd=REPO_ROOT):
+    def run_hook(self, mode, payload, *, cwd=None):
         config = json.loads(HOOK_CONFIG.read_text())
         handler = next(item for group in config["hooks"].values() for matcher in group
                        for item in matcher["hooks"] if item["args"][-1] == mode)
@@ -46,7 +58,7 @@ class ClaudeHookTests(unittest.TestCase):
         proc = subprocess.run(
             command,
             env={**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")},
-            cwd=cwd,
+            cwd=cwd or self.project,
             input=json.dumps(payload),
             text=True,
             stdout=subprocess.PIPE,
@@ -54,6 +66,7 @@ class ClaudeHookTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertEqual(proc.stderr, "")
         if not proc.stdout.strip():
             return None
         return json.loads(proc.stdout)
@@ -76,26 +89,84 @@ class ClaudeHookTests(unittest.TestCase):
         self.assertEqual(pre_tool["matcher"], "Bash")
         handler = pre_tool["hooks"][0]
         self.assertEqual(handler["type"], "command")
-        self.assertEqual(handler["command"], "python3.12")
+        self.assertEqual(handler["command"], "/bin/sh")
         self.assertEqual(handler["onFailure"], "block")
-        self.assertEqual(handler["args"][0], "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_delivery_safety.py")
-        self.assertEqual(handler["args"][1], "guard-bash")
+        self.assertEqual(handler["args"][0], "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/launch.sh")
+        self.assertEqual(handler["args"][1], "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_delivery_safety.py")
+        self.assertEqual(handler["args"][2], "guard-bash")
 
-    def test_manifest_ignores_older_default_python_and_fails_closed_if_unavailable(self):
+    def test_subdirectory_and_unrelated_repo_isolation(self):
+        root = self.project
+        (root / ".git").mkdir()
+        nested = root / "one/two"
+        nested.mkdir(parents=True)
+        payloads = {
+            "guard-bash": {"tool_name": "Bash", "tool_input": {"command": "git push"}},
+            "guard-stop": {"last_assistant_message": "Phase 2 delivered"},
+            "remind-prompt": {"prompt": "Deliver phase 2 and publish the release"},
+        }
+        for mode, payload in payloads.items():
+            with self.subTest(mode=mode):
+                response = self.run_hook(mode, payload, cwd=nested)
+                self.assertTrue(response)
+                if mode == "remind-prompt":
+                    self.assertIn("Blocked Remediation Mode", response["hookSpecificOutput"]["additionalContext"])
+        # A nested checkout or worktree must never inherit the parent's state.
+        (nested / ".git").write_text("gitdir: elsewhere")
+        for mode, payload in payloads.items():
+            self.assertIsNone(self.run_hook(mode, payload, cwd=nested))
+            self.assertIsNone(self.run_hook(mode, dict(payload, cwd=str(nested)), cwd=root))
+        (nested / "automation").symlink_to(root / "automation")
+        self.assertIsNone(self.run_hook("guard-bash", payloads["guard-bash"], cwd=nested))
+        self.assertIsNone(self.run_hook("remind-prompt", {"cwd": str(root / "missing"), "prompt": "publish"}))
+
+    def test_legacy_layout_in_linked_worktree(self):
+        root = self.project
+        (root / ".git").write_text("gitdir: elsewhere")
+        (root / "roadmaps").mkdir()
+        (root / "automation").rename(root / "roadmaps/automation")
+        nested = root / "docs"
+        nested.mkdir()
+        response = self.run_hook("remind-prompt", {"prompt": "Deliver phase 2"}, cwd=nested)
+        self.assertIn("missing evidence", response["hookSpecificOutput"]["additionalContext"])
+
+    def test_launcher_without_minor_pin_and_no_interpreter(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "python3").symlink_to("/usr/bin/python3")
-            (root / "python3.12").symlink_to(sys.executable)
-            handler = json.loads(HOOK_CONFIG.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]
-            command = [handler["command"], *[arg.replace("${CLAUDE_PLUGIN_ROOT}", str(DIST_ROOT)) for arg in handler["args"]]]
-            proc = subprocess.run(command, env={**os.environ, "PATH": str(root)}, cwd=root,
-                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}}), capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
-            (root / "python3.12").unlink()
-            with self.assertRaises(FileNotFoundError):
-                subprocess.run(command, env={**os.environ, "PATH": str(root)}, cwd=root, capture_output=True)
-            self.assertEqual(handler["onFailure"], "block")
+            plugin = root / "plugin with spaces"
+            shutil.copytree(DIST_ROOT, plugin)
+            handlers = json.loads((plugin / "hooks/hooks.json").read_text())["hooks"]
+            nested = self.project / "nested"
+            nested.mkdir()
+            (root / ".git").mkdir()
+            (root / "automation").symlink_to(self.project / "automation")
+            for groups in handlers.values():
+                handler = groups[0]["hooks"][0]
+                command = [handler["command"], *[arg.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))
+                           for arg in handler["args"]]]
+                for cwd, expected in ((root, 0), (nested, 2)):
+                    proc = subprocess.run(command, env={"PATH": str(root)}, cwd=cwd,
+                                          input="{}", capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, expected)
+                    self.assertEqual(proc.stdout, "")
+                    if expected:
+                        self.assertIn("Python 3.11 through 3.14", proc.stderr)
+                    else:
+                        self.assertEqual(proc.stderr, "")
+            handler = handlers["PreToolUse"][0]["hooks"][0]
+            command = [handler["command"], *[arg.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))
+                       for arg in handler["args"]]]
+            for binary in ("python3", "python" + sys.version.split()[0].rsplit(".", 1)[0]):
+                if binary != "python3":
+                    (root / "python3").write_text("#!/bin/sh\nexit 1\n")
+                    (root / "python3").chmod(0o755)
+                (root / binary).symlink_to(sys.executable)
+                proc = subprocess.run(command, env={"PATH": str(root)}, cwd=nested,
+                    input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}}),
+                    capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+                (root / binary).unlink()
 
     def test_manifest_rejects_partial_or_external_runtime_with_installed_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +174,7 @@ class ClaudeHookTests(unittest.TestCase):
             env = dict(os.environ, PIP_NO_INDEX="1", PIP_CONFIG_FILE=os.devnull)
             env.pop("PYTHONPATH", None)
             env.pop("PYTHONHOME", None)
+            self.add_state(root)
             source = root / "cli-source"
             shutil.copytree(DIST_ROOT / "skills/roadmap-delivery-skill/runtime/roadmap_delivery",
                             source / "src/roadmap_delivery", ignore=shutil.ignore_patterns("__pycache__"))
@@ -131,8 +203,6 @@ class ClaudeHookTests(unittest.TestCase):
                 with self.subTest(corruption=corruption):
                     plugin = root / (corruption or "complete")
                     shutil.copytree(DIST_ROOT, plugin, ignore=shutil.ignore_patterns("__pycache__"))
-                    shutil.copyfile(REPO_ROOT / "adapters/claude/templates/hooks/roadmap_delivery_safety.py",
-                                    plugin / "hooks/roadmap_delivery_safety.py")
                     package = plugin / "skills/roadmap-delivery-skill/runtime/roadmap_delivery"
                     if corruption == "package":
                         shutil.rmtree(package)
@@ -146,6 +216,13 @@ class ClaudeHookTests(unittest.TestCase):
                                for arg in handler["args"]]]
                     proc = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True,
                         input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}}))
+                    if corruption == "preloaded":
+                        # -I -S prevents sitecustomize in the launcher. Direct
+                        # invocation must also reject an already loaded package.
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+                        proc = subprocess.run([str(venv / "bin/python"), *command[2:]], cwd=root, env=env,
+                                              capture_output=True, text=True, input="{}")
                     if corruption is None:
                         self.assertEqual(proc.returncode, 0, proc.stderr)
                         self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
@@ -270,7 +347,7 @@ class ClaudeHookTests(unittest.TestCase):
             "remind-prompt",
             {
                 "hook_event_name": "UserPromptSubmit",
-                "cwd": str(REPO_ROOT),
+                "cwd": str(self.project),
                 "prompt": "Publish the package release",
             },
         )

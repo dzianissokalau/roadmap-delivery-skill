@@ -11,7 +11,9 @@ Use `approval-policy-examples.json` to compare the four supported modes:
 
 - `conservative`: local phase edits, state/log/review writes, phase branch
   creation or switching, and verification can proceed. Commits, pushes,
-  saved automation retargeting, and pause actions still ask for approval.
+  saved retargeting and broad pause operations still ask for approval.
+  Completion and stall safety pauses default to enabled unless the matching
+  context flag is explicitly false.
 - `delegated_local`: local commits, saved automation model/reasoning retargets,
   and completion or stall pause actions can proceed after policy and readback
   checks pass.
@@ -30,6 +32,9 @@ does not change model by prompt text; only the next saved runner readback proves
 the retarget.
 
 ## Self-Pause
+
+These abbreviated legacy examples illustrate simulated outcomes. They cannot
+establish host confirmation or satisfy the full final verification gate.
 
 `completion-self-pause-state.json` shows the successful delegated completion
 pause shape: a completed alert exists, the pause operation was policy-allowed,

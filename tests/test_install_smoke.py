@@ -37,7 +37,7 @@ class InstallSmokeTests(unittest.TestCase):
             raise AssertionError(proc.stderr or proc.stdout) from exc
 
     def copy_demo_repo(self, tmpdir):
-        demo_repo = Path(tmpdir) / "demo-roadmap"
+        demo_repo = Path(tmpdir).resolve() / "demo-roadmap"
         shutil.copytree(DEMO_ROOT, demo_repo)
         subprocess.run(
             ["git", "init", "-b", "codex/demo-roadmap-phase-1"],
@@ -304,11 +304,12 @@ class InstallSmokeTests(unittest.TestCase):
     @unittest.skipIf(shutil.which("claude") is None, "claude binary is not installed; offline plugin smoke covers layout")
     def test_optional_claude_binary_help_runs_with_temp_plugin_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = os.environ.copy()
-            env["CLAUDE_PLUGIN_DIR"] = str(Path(tmp) / "claude" / "plugins")
+            plugin = Path(tmp) / "plugins" / "roadmap-delivery"
+            shutil.copytree(CLAUDE_PACKAGE, plugin)
+            env = {"HOME": tmp, "CLAUDE_CONFIG_DIR": str(Path(tmp) / "config"), "PATH": os.defpath}
             proc = subprocess.run(
-                [shutil.which("claude"), "--help"],
-                env=env,
+                [shutil.which("claude"), "--plugin-dir", str(plugin), "--help"],
+                cwd=tmp, env=env,
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

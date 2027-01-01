@@ -38,7 +38,8 @@ class FakeRunner:
 
     def readback(self, automation_id):
         self.reads += 1
-        return runner_snapshot(self.config, source="isolated fake host", revision=str(self.revision))
+        return runner_snapshot(self.config, source="isolated fake host", revision=str(self.revision),
+                               evidence_kind="confirmed_by_host")
 
     def pause_status_only(self, request):
         if request["request_id"] in self.applied:

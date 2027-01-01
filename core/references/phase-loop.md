@@ -16,13 +16,22 @@ references before phase work. Do not require a saved runner prompt retarget
 when the prompt is state-first and still points at the stable state/guide
 files.
 
+For a pending scheduled wizard setup, use `bind-runner` with trusted identity
+and a fresh host revision. After an operator activates a bound PAUSED runner,
+include its prior revision with `--previous-revision`. Keep any pending local
+activation intent and reconcile the same transition before starting work.
+Never change the host status to match stale intent. Preserve both counters.
+Verify an explicitly applied legacy prompt plan with `verify-migration`.
+
 When a phase model policy exists, resolve the current phase's required model
 and reasoning before extracting the phase contract. Compare those values with
 the configured runner values from readback. Model comparison is exact. Reasoning
 comparison is a minimum floor: `xhigh` satisfies `high`, while `high` does not
 satisfy `xhigh`. A model mismatch, missing readback, or configured reasoning
 below the required floor is a stop-before-delivery condition unless the operator
-already approved the runner configuration repair.
+already approved the runner configuration repair. Higher effort must still
+fit the approved cap and host support. Check the effective next-run target
+against fresh readback after an authorized change.
 
 ## Runtime Decision Order
 
@@ -100,6 +109,8 @@ blocker instead of rewriting it.
 Run every verification command named by the phase, then any targeted checks
 directly tied to changed behavior. If a required command cannot run, record the
 command, exit status or reason, classification, and next action.
+For each passing check preserve the command, passed status, integer exit_code
+of zero, immutable project-local log_path and its matching log_sha256.
 
 ## Adaptive Model Gate
 
@@ -116,7 +127,10 @@ saved runner only when approval policy allows that automation update or explicit
 human approval is already present. If runner readback already uses higher
 reasoning than the next target, keep it unchanged and do not block for a
 downgrade approval. After any retarget, read back the saved runner config and
-stop so the next run starts with sufficient model and reasoning.
+apply the verified plan-retarget state_updates as a unit under the recording
+lock, then stop so the next run starts with sufficient model and reasoning.
+Preserve the updated binding, observed revision and all settings fingerprints.
+Never copy a proposal or bypass a mismatched fingerprint to force a pause.
 
 ## Review And Advancement
 

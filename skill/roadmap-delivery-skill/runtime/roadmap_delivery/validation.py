@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -13,10 +13,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from .adaptive import persisted_adaptive_target, retained_host_capabilities, validate_adaptive_model_policy
 from .policy import configured_host_support, resolve_model_target, resolve_phase_target
 from .approval import approval_decision_for_pause_context, read_approval_policy
+from .automation import RunnerError, automations_dir, host_observation, inspection_runner
+from .control import runner_binding
 from .git import run_git
 from .paths import (
     extract_roadmap_references,
     is_lifecycle_roadmap_sibling,
+    lifecycle_roadmap_stem,
     package_repo_root,
     runtime_resource_root,
     path_for_report,
@@ -40,17 +43,16 @@ from .policy import (
     reasoning_effort_satisfies,
 )
 from .progress import ProgressSignatureError, build_run_result
-from .state import JsonObjectError, load_json_object
+from .state import (JsonObjectError, digest_matches, load_json_object, review_body,
+                    review_provenance_valid, review_verdict, valid_waiver, verification_passed)
 from .toml import TomlError, parse_minimal_toml
 
 
-DEFAULT_AUTOMATIONS_DIR = Path.home() / ".codex" / "automations"
-AUTOMATIONS_DIR = Path(os.environ.get("AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR", str(DEFAULT_AUTOMATIONS_DIR))).expanduser()
-VALID_REVIEW_VERDICTS = {"delivered", "needs-fix", "blocked"}
 KNOWN_NOTIFICATION_MODES = {"alert_file", "github_issue", "none", "slack", "email", "codex_thread", "webhook"}
 VALID_ALERT_KINDS = {"stalled", "completed", "blocked", "retarget-failed"}
 SCHEMA_FILENAMES = {
     "delivery_state": "delivery_state.schema.json",
+    "approval_policy": "approval_policy.schema.json",
     "phase_model_policy": "phase_model_policy.schema.json",
     "review_artifact": "review_artifact.schema.json",
     "automation_run_log": "automation_run_log.schema.json",
@@ -117,6 +119,17 @@ FINAL_DEEP_REVIEW_WAIVER_REASON_KEYS = (
 
 
 Finding = Dict[str, str]
+
+
+def _runner_root() -> Path:
+    # Honor explicit legacy overrides without caching a personal home at import.
+    return automations_dir(globals().get("AUTOMATIONS_DIR"))
+
+
+def __getattr__(name: str) -> Path:
+    if name == "AUTOMATIONS_DIR":
+        return _runner_root()
+    raise AttributeError(name)
 
 
 def add(items: List[Finding], code: str, message: str, path: Optional[Path] = None) -> None:
@@ -238,13 +251,13 @@ def validate_json_schema(value: Any, schema: Dict[str, Any], *, root_schema: Opt
         matches = sum(not errors for errors in alt_errors)
         if matches == 0 or ("oneOf" in schema and matches != 1):
             messages.append(f"{path}: value does not match exactly one allowed schema" if "oneOf" in schema else f"{path}: value does not match any allowed schema")
-        return messages
 
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and (value != schema["const"] or isinstance(value, bool) != isinstance(schema["const"], bool)):
         messages.append(f"{path}: expected constant {schema['const']!r}, got {value!r}")
         return messages
 
-    if "enum" in schema and value not in schema["enum"]:
+    if "enum" in schema and not any(value == option and isinstance(value, bool) == isinstance(option, bool)
+                                    for option in schema["enum"]):
         messages.append(f"{path}: value {value!r} is not one of {schema['enum']!r}")
         return messages
 
@@ -256,6 +269,8 @@ def validate_json_schema(value: Any, schema: Dict[str, Any], *, root_schema: Opt
             return messages
 
     if isinstance(value, dict):
+        if len(value) < schema.get("minProperties", 0):
+            messages.append(f"{path}: expected at least {schema['minProperties']} properties")
         required = schema.get("required")
         if isinstance(required, list):
             for key in required:
@@ -278,6 +293,8 @@ def validate_json_schema(value: Any, schema: Dict[str, Any], *, root_schema: Opt
     if isinstance(value, list):
         if schema.get("uniqueItems") is True and len({json.dumps(item, sort_keys=True) for item in value}) != len(value):
             messages.append(f"{path}: array items must be unique")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            messages.append(f"{path}: expected at most {schema['maxItems']} items")
         min_items = schema.get("minItems")
         if isinstance(min_items, int) and len(value) < min_items:
             messages.append(f"{path}: expected at least {min_items} items")
@@ -287,6 +304,8 @@ def validate_json_schema(value: Any, schema: Dict[str, Any], *, root_schema: Opt
                 messages.extend(validate_json_schema(item, item_schema, root_schema=root_schema, path=f"{path}[{index}]"))
 
     if isinstance(value, str):
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            messages.append(f"{path}: expected string length at most {schema['maxLength']}")
         min_length = schema.get("minLength")
         if isinstance(min_length, int) and len(value) < min_length:
             messages.append(f"{path}: expected string length at least {min_length}")
@@ -294,9 +313,11 @@ def validate_json_schema(value: Any, schema: Dict[str, Any], *, root_schema: Opt
         if isinstance(pattern, str) and not re.search(pattern, value):
             messages.append(f"{path}: value {value!r} does not match pattern {pattern!r}")
 
-    if isinstance(value, int) and not isinstance(value, bool):
+    if type(value) in (int, float):
+        if "maximum" in schema and value > schema["maximum"]:
+            messages.append(f"{path}: expected value <= {schema['maximum']}")
         minimum = schema.get("minimum")
-        if isinstance(minimum, int) and value < minimum:
+        if isinstance(minimum, (int, float)) and value < minimum:
             messages.append(f"{path}: expected value >= {minimum}")
 
     return messages
@@ -372,13 +393,13 @@ def automation_candidates(forms: Dict[str, Optional[str]]) -> List[str]:
 
 def find_automation_id(forms: Dict[str, Optional[str]], warnings: List[Finding]) -> Optional[str]:
     for candidate in automation_candidates(forms):
-        if (AUTOMATIONS_DIR / candidate / "automation.toml").exists():
+        if (_runner_root() / candidate / "automation.toml").exists():
             return candidate
 
     needles = [item for item in (forms.get("dash"), forms.get("dir")) if item]
     matches: List[str] = []
-    if AUTOMATIONS_DIR.exists():
-        for toml in AUTOMATIONS_DIR.glob("*/automation.toml"):
+    if _runner_root().exists():
+        for toml in _runner_root().glob("*/automation.toml"):
             try:
                 text = toml.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -392,12 +413,20 @@ def find_automation_id(forms: Dict[str, Optional[str]], warnings: List[Finding])
     return None
 
 
-def choose_state_file(repo_root: Path, forms: Dict[str, Optional[str]], errors: List[Finding]) -> Tuple[Optional[Path], Optional[Dict[str, Any]]]:
-    candidates = state_candidates(repo_root, forms)
+def choose_state_file(repo_root: Path, forms: Dict[str, Optional[str]], errors: List[Finding],
+                      automation_dir: str = "") -> Tuple[Optional[Path], Optional[Dict[str, Any]]]:
+    candidates = ([repo_root / automation_dir / "delivery_state.json"] if automation_dir
+                  else state_candidates(repo_root, forms))
     for candidate in candidates:
+        if not candidate.resolve().is_relative_to(repo_root):
+            add(errors, "invalid_automation_dir", "Delivery state must be inside the repository.")
+            return None, None
         if candidate.exists():
             try:
-                return candidate, load_json_object(candidate)
+                state = load_json_object(candidate)
+                if not state:
+                    add(errors, "invalid_state_shape", "Delivery state must not be empty.", candidate)
+                return candidate, state
             except JsonObjectError as exc:
                 message = str(exc)
                 if message.startswith("Invalid JSON"):
@@ -538,6 +567,7 @@ def parse_review_artifact(text: str, verdict: Optional[str]) -> Dict[str, Any]:
         "phase": first_metadata_value(text, "Phase"),
         "branch": first_metadata_value(text, "Branch"),
         "reviewer_context": first_metadata_value(text, "Reviewer context"),
+        "provenance": first_metadata_value(text, "Provenance"),
         "findings": extract_section(text, "Findings"),
         "missing_tests_or_checks": extract_section(text, "Missing Tests(?: Or Checks)?"),
         "verification_evidence": extract_section(text, "(?:Verification Evidence|Tests And Verification)"),
@@ -552,12 +582,14 @@ def validate_review_verdicts(
     review_schema: Optional[Dict[str, Any]] = None,
     *,
     legacy_mode: bool = False,
+    valid_reviews: Optional[Dict[Path, Dict[str, Any]]] = None,
+    prompt_file: Optional[Path] = None,
 ) -> Dict[str, Any]:
     report = {"files_checked": 0, "schema_errors": 0}
     if not review_dir.exists():
         add(errors, "missing_review_dir", "Review directory does not exist.", review_dir)
         return report
-    if not review_dir.is_dir():
+    if review_dir.is_symlink() or not review_dir.is_dir():
         add(errors, "review_path_not_directory", "Review path is not a directory.", review_dir)
         return report
 
@@ -567,24 +599,25 @@ def validate_review_verdicts(
         return report
 
     for path in review_files:
+        if path == prompt_file:
+            continue
         report["files_checked"] += 1
+        if path.is_symlink() or not path.is_file():
+            add(errors, "review_file_unreadable", "Expected a regular review file.", path)
+            continue
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             add(errors, "review_file_unreadable", f"Cannot read review file: {exc}", path)
             continue
-        verdicts = [match.group(1).strip().lower() for match in re.finditer(r"(?im)^Verdict:\s*([A-Za-z_-]+)\s*$", text)]
-        section_match = re.search(r"(?ims)^##\s+Verdict\s*\n+\s*([A-Za-z_-]+)\s*(?:\n|$)", text)
-        if section_match:
-            verdicts.append(section_match.group(1).strip().lower())
-        if not verdicts:
-            add(warnings, "missing_review_verdict", "Review file has no Verdict line.", path)
+        verdict = review_verdict(text)
+        if verdict is None:
+            add(errors, "invalid_review_verdict", "Expected an explicit, unambiguous delivered, needs-fix or blocked verdict.", path)
             continue
-        for verdict in verdicts:
-            if verdict not in VALID_REVIEW_VERDICTS:
-                add(errors, "invalid_review_verdict", f"Review verdict {verdict!r} is not one of {sorted(VALID_REVIEW_VERDICTS)}.", path)
-        artifact = parse_review_artifact(text, verdicts[-1])
+        artifact = parse_review_artifact(review_body(text), verdict)
         messages = validate_json_schema(artifact, review_schema) if review_schema is not None else []
+        if valid_reviews is not None and (not messages or legacy_mode):
+            valid_reviews[path.resolve()] = artifact
         report["schema_errors"] += record_schema_messages(
             "review_artifact",
             messages,
@@ -595,6 +628,205 @@ def validate_review_verdicts(
             legacy_code="legacy_review_artifact_schema",
         )
     return report
+
+
+def review_due(state: Dict[str, Any], complete: bool) -> bool:
+    """Advancement resets the iteration count but retains the previous review."""
+    return bool(complete or normalized(state.get("status")) in {"reviewing", "fixing", "delivered"}
+                or state.get("review_iterations") or state.get("last_delivered_phase") or state.get("last_review"))
+
+
+def review_evidence_status(
+    repo_root: Path, state: Dict[str, Any], complete: bool,
+    valid_reviews: Dict[Path, Dict[str, Any]], errors: List[Finding],
+) -> str:
+    if not review_due(state, complete):
+        return "not_due"
+
+    current_due = normalized(state.get("status")) in {"reviewing", "fixing", "delivered"}
+    review = state.get("last_review") if isinstance(state.get("last_review"), dict) else {}
+    reference = review.get("file")
+    artifact = None
+    if isinstance(reference, str) and reference.strip():
+        path = repo_root / reference
+        try:
+            if not path.is_symlink():
+                artifact = valid_reviews.get(path.resolve(strict=True))
+        except (OSError, RuntimeError, ValueError):
+            pass  # A broken or cyclic reference cannot provide evidence.
+    # A final review can follow the last delivered numbered phase.
+    required_phase = (state.get("current_phase") if current_due
+                      else review.get("phase") or state.get("last_delivered_phase"))
+    if (artifact and (not review.get("phase") or artifact["phase"] == review["phase"])
+            and (not required_phase or artifact["phase"] == required_phase)
+            and artifact["verdict"] == normalized(review.get("verdict"))
+            and (not state.get("last_delivered_phase") or normalized(state.get("status")) != "not-started"
+                 or artifact["verdict"] == "delivered" and artifact["phase"] == state["last_delivered_phase"])):
+        return "present"
+    add(errors, "review_artifact_missing",
+        "Required last_review.file must name a matching review in this project's reviews directory.")
+    return "missing"
+
+
+def validate_review_records(repo_root: Path, state_file: Path, state: Dict[str, Any], complete: bool,
+                            errors: List[Finding], info: List[Finding], *, relocated: bool) -> None:
+    review = state.get("last_review") if isinstance(state.get("last_review"), dict) else {}
+    verification = state.get("last_verification")
+    if normalized(review.get("verdict")) == "delivered":
+        if state.get("delivery_profile") and not verified_review(repo_root, state, review):
+            add(errors, "review_provenance_unverified", "Supply a matching verifier receipt for this profile.", state_file)
+        # Status-only pre-contract records are readable but cannot authorize advancement.
+        legacy_summary = (not state.get("last_delivered_phase") and not state.get("runtime_contract")
+                          and not state.get("terminal_closeout") and state.get("status") != "delivered"
+                          and isinstance(verification, dict) and verification.get("status") == "passed"
+                          and "checks" not in verification and "output_file" not in verification)
+        # A separate closeout manifest can cover the last phase's exact run and tree.
+        final_manifest = (complete and state.get("current_phase") == "finalization"
+                          and isinstance(verification, dict) and verification.get("phase") == "finalization"
+                          and state.get("last_delivered_phase") == review.get("phase")
+                          and bool(review.get("run_id")) and review["run_id"] == verification.get("run_id")
+                          and bool(review.get("candidate_digest"))
+                          and review["candidate_digest"] == verification.get("inventory_sha256"))
+        if legacy_summary:
+            add(info, "legacy_verification_summary", "Supply concrete checks before advancement.", state_file)
+        elif (not verification_passed(repo_root, verification, final=complete)
+              or (not final_manifest and verification.get("phase", review.get("phase")) != review.get("phase"))):
+            add(errors, "verification_evidence_missing",
+                "Record passing command checks for the reviewed phase and a local output_file for final verification.", state_file)
+
+    path = state_file.parent / "review_fix_state.json"
+    if not path.exists():
+        return
+    if path.is_symlink():
+        add(errors, "review_state_unreadable", "Expected a local review state file.", path)
+        return
+    try:
+        pointers = load_json_object(path)
+    except JsonObjectError as exc:
+        add(errors, "review_state_unreadable", str(exc), path)
+        return
+    for key in ("roadmap", "roadmap_slug", "current_phase", "review_iterations", "max_review_iterations"):
+        if key == "roadmap" and any(item["code"] == "roadmap_lifecycle_filename_mismatch" for item in errors):
+            continue  # Report the root cause once.
+        if pointers.get(key) != state.get(key):
+            add(errors, "review_state_mismatch", f"Reconcile {key} with delivery_state.json.", path)
+    if review:
+        recorded = pointers.get("last_review_file")
+        expected = review.get("file")
+        if relocated and isinstance(recorded, str) and isinstance(expected, str):
+            # The selected directory replaces the old prefix. The linked file
+            # must still pass review_evidence_status inside its actual reviews/.
+            recorded = Path(recorded).parts[-2:]
+            expected = Path(expected).parts[-2:]
+        if recorded != expected or pointers.get("last_verdict") != review.get("verdict"):
+            add(errors, "review_state_mismatch", "Reconcile last_review_file and last_verdict with last_review.", path)
+
+
+def verified_review(root: Path, state: dict, review: dict) -> bool:
+    """Recheck the actual file and provenance instead of trusting a plan flag."""
+    if not digest_matches(root, review.get("file"), review.get("sha256")):
+        return False
+    try:
+        text = (root / review["file"]).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    body = review_body(text)
+    recorded = first_metadata_value(body, "Roadmap")
+    if not recorded or not isinstance(state.get("roadmap"), str) or not state["roadmap"]:
+        return False
+    # An immutable earlier review can predate activation or the final rename.
+    # A matching basename in another directory is not the same roadmap.
+    current = Path(state["roadmap"])
+    original = Path(recorded)
+    prefixes = ("not_started_", "in_progress_", "delivered_")
+    if original != current and not (
+            original.parent == current.parent and original.name.startswith(prefixes[:2])
+            and current.name.startswith(prefixes[1:]) and is_lifecycle_roadmap_sibling(original, current)):
+        return False
+    return (review_verdict(text) == "delivered" and review.get("verdict") == "delivered"
+            and bool(first_metadata_value(body, "Reviewed at"))
+            and first_metadata_value(body, "Phase") == review.get("phase")
+            and review_provenance_valid(state.get("delivery_profile"), review, text))
+
+
+def finalization_records(root: Path, path: Path, state: dict, run_id: str) -> dict:
+    """Bind finalization to completed journal entries and the verifier's receipts.
+
+    Caller-supplied verdicts, file names and a successful no-op run are insufficient.
+    The caller holds the progress lock. No writes occur during this check.
+    """
+    from .automation import config_revision
+    from .progress import _load_recording, validate_semantic_evidence
+
+    policy = read_approval_policy(root, path, state)
+    if not policy["execution_valid"] or not {"write_state_log_review_artifacts", "edit_phase_owned_files"}.issubset(
+            policy["approved_operations"]):
+        raise ValueError("Finalization requires local record and roadmap authority.")
+    recorded, entries = _load_recording(path)
+    if (state != recorded or state.get("active_run") or state.get("blocked_reason")
+            or state.get("status") == "blocked" or state.get("last_completed_run_id") != run_id
+            or runner_binding(state) not in ("manual", "bound_scheduled")
+            or (runner_binding(state) == "bound_scheduled" and state["automation"].get("cwd") != str(root))
+            or state.get("stalled_run_count") or not entries or entries[-1]["run_id"] != run_id):
+        raise ValueError("Require the latest reconciled, unblocked accepted outcome.")
+    road = root / state["roadmap"]
+    if road.resolve() != road or not road.is_relative_to(root) or not road.is_file():
+        raise ValueError("Use a local roadmap without symlinks.")
+    source = road.read_text(encoding="utf-8")
+    phases = re.findall(r"^## (Phase \d+ - .+?)\s*$", review_body(source), re.MULTILINE)
+    if (not phases or phases[-1] != state["current_phase"]
+            or parse_roadmap_header(source).get("current phase") != phases[-1]):
+        raise ValueError("Only the last numbered phase can enter finalization.")
+    contract = hashlib.sha256(source[source.index("## " + phases[0]):].encode()).hexdigest()
+    starts = {e["run_id"]: e["state_changes"]["active_run"] for e in entries if e.get("event_type") == "run_started"}
+    accepted = [e for e in entries if e.get("event_type") == "run_completed"
+                and any(i["kind"] == "accepted_phase_work" for i in e["semantic_progress_evidence"])]
+    if not accepted or accepted[-1]["run_id"] != run_id:
+        raise ValueError("Require accepted work from the latest run.")
+    artifacts, reviews, checks = {}, [], []
+    phase_index = 0
+    for index, entry in enumerate(accepted):
+        if phase_index >= len(phases) or entry["phase"] != phases[phase_index]:
+            raise ValueError("Require accepted deliveries in roadmap order.")
+        work = [{k: v for k, v in item.items() if k != "event_keys"}
+                for item in entry["semantic_progress_evidence"] if item["kind"] == "accepted_phase_work"]
+        validate_semantic_evidence(root, starts[entry["run_id"]], work)
+        reference = work[0]["verifier"]
+        if any(item["verifier"] != reference for item in work):
+            raise ValueError("Use one phase verifier covering the accepted criteria.")
+        for item in work:
+            current = item["current"]
+            artifacts[current["artifact"]] = current["artifact_sha256"]
+        verifier = load_json_object(root / reference["path"])
+        check, receipt = verifier["check"], verifier["review"]
+        # Earlier increments contribute immutable work, not a phase verdict.
+        # The last run must attest the cumulative candidate for this phase.
+        last = index + 1 == len(accepted) or accepted[index + 1]["phase"] != entry["phase"]
+        if (type(check.get("exit_code")) is not int
+                or check["exit_code"] != 0 or not isinstance(check.get("command"), str) or not check["command"].strip()):
+            raise ValueError("Require full phase acceptance and a concrete passing command.")
+        checks.append(dict(status="passed", command=check["command"], exit_code=0,
+                           log_path=check["path"], log_sha256=check["sha256"]))
+        if not last:
+            continue
+        if entry.get("outcome") != "completed" or verifier.get("acceptance_passed") is not True:
+            raise ValueError("Require full phase acceptance in a completed run.")
+        review = dict(receipt, file=receipt["path"], verdict="delivered", phase=entry["phase"],
+                      run_id=entry["run_id"], candidate_digest=config_revision(artifacts), contract_digest=contract)
+        if ((root / review["file"]).resolve().parent != path.parent / "reviews"
+                or not verified_review(root, state, review)):
+            raise ValueError("Require a delivered review with independently verified provenance.")
+        reviews.append(review)
+        phase_index += 1
+    if phase_index != len(phases):
+        raise ValueError("Require a verified delivery for every numbered phase.")
+    return dict(current_phase="finalization", implementation_status="all_phases_accepted",
+                status="completed_pending_pause", accepted_roadmap=state["roadmap"],
+                candidate_files=artifacts, candidate_digest=config_revision(artifacts),
+                contract_digest=contract, phase_reviews=reviews, last_review=reviews[-1],
+                last_delivered_phase=phases[-1], last_verification=dict(
+                    phase=phases[-1], run_id=run_id, status="passed", checks=checks,
+                    candidate_digest=config_revision(artifacts), output_file=checks[-1]["log_path"]))
 
 
 def load_policy(policy_path: Path, errors: List[Finding]) -> Optional[Dict[str, Any]]:
@@ -653,6 +885,8 @@ def validate_model_policy(
     policy = load_policy(policy_path, errors)
     if policy is None:
         return result
+    if policy_schema is None:
+        policy_schema, _ = load_schema(policy_path.parent, "phase_model_policy", errors, warnings)
     apply_schema_errors("phase_model_policy", policy, policy_schema, policy_path, errors)
 
     if policy.get("schema_version") != 1:
@@ -736,8 +970,9 @@ def validate_model_policy(
     result["selection_source"] = selection_source
     result["selection_reason"] = selection_reason
 
-    configured_model = automation_data.get("model") or state.get("configured_automation_model")
-    configured_reasoning = automation_data.get("reasoning_effort") or state.get("configured_automation_reasoning_effort")
+    offline = not automation_data and "runner_binding" in state
+    configured_model = automation_data.get("model") or (None if offline else state.get("configured_automation_model"))
+    configured_reasoning = automation_data.get("reasoning_effort") or (None if offline else state.get("configured_automation_reasoning_effort"))
     support = configured_host_support(configured_model, configured_reasoning, host_capabilities)
     result["configured_host_support"] = support["status"]
     for item in support["errors"]:
@@ -754,7 +989,7 @@ def validate_model_policy(
                   and contract["provenance"].get("source") == "local_generated"
                   and contract["provenance"].get("runner_verified") is False)
     unknown_findings = warnings if setup_plan else errors
-    if required_model and not configured_model:
+    if required_model and not configured_model and not offline:
         result["model_unknown"] = True
         add(
             unknown_findings,
@@ -762,7 +997,7 @@ def validate_model_policy(
             f"Required model {required_model!r} is defined but no configured automation or runner model was found.",
             policy_path,
         )
-    if required_reasoning and not configured_reasoning:
+    if required_reasoning and not configured_reasoning and not offline:
         result["reasoning_unknown"] = True
         add(
             unknown_findings,
@@ -861,9 +1096,9 @@ def validate_run_log_schema(
             continue
         try:
             value = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(value, dict):
+        except json.JSONDecodeError as exc:
+            report["schema_errors"] += 1
+            add(errors, "automation_run_log_schema_error", f"line {number}: {exc}", run_log_path)
             continue
         report["entries_checked"] += 1
         messages = validate_json_schema(value, run_log_schema)
@@ -949,7 +1184,7 @@ def validate_completion_flow(
         "complete": complete,
         "completion_alert_present": False,
         "completion_pause_required": complete and completion_pause_decision.get("decision") == "allowed" and str(automation_status).upper() == "ACTIVE",
-        "automation_should_be_paused": complete and completion_pause_decision.get("decision") == "allowed" and str(automation_status).upper() != "PAUSED",
+        "automation_should_be_paused": runner_binding(state) != "manual" and complete and completion_pause_decision.get("decision") == "allowed" and str(automation_status).upper() != "PAUSED",
         "completion_pause_decision": completion_pause_decision,
         "last_automation_pause": last_pause,
     }
@@ -1010,12 +1245,58 @@ def validate_completion_flow(
     return result
 
 
+def delivery_facts(root: Path, state: dict, terminal: dict) -> dict:
+    """Evidence for human decisions. No branch or host operation is authorized here."""
+    from .automation import _terminal_evidence, pause_outcome
+    from .control import scope_complete
+
+    accepted = state.get("implementation_status") == "all_phases_accepted"
+    evidence = _terminal_evidence(root, state) if scope_complete(state) else {}
+    review = state.get("last_review") or {}
+    final = state.get("final_review") or {}
+    digest = state.get("candidate_digest")
+    deep = "not_due"
+    if evidence.get("final_deep_review_prompt_present"):
+        deep = "prompt_prepared"
+    if evidence.get("human_waiver_recorded"):
+        deep = "human_waiver"
+    elif isinstance(final, dict) and final and state.get("final_deep_review_status") == "review-complete":
+        deep = "executed_needs_fix"
+        if (final.get("phase") == "finalization" and final.get("candidate_digest") == digest
+                and final.get("contract_digest") == state.get("contract_digest")
+                and final.get("provenance") in ("human_review", "separate_agent", "fresh_context_dispatched")
+                and final.get("file") != state.get("final_deep_review_prompt_file")
+                and verified_review(root, {**state, "delivery_profile": "strict"}, final)):
+            deep = "passed"
+    authority = state.get("promotion_authority")
+    authorized = (isinstance(authority, dict) and authority.get("authorized") is True
+                  and authority.get("source") == "operator" and authority.get("operation") == "promote"
+                  and isinstance(authority.get("actor"), str) and bool(authority["actor"].strip())
+                  and bool(digest) and authority.get("candidate_digest") == digest)
+    ready = bool(accepted and evidence.get("final_verification_passed") and evidence.get("delivered_review")
+                 and deep in ("passed", "human_waiver") and authorized)
+    closeout = state.get("terminal_closeout")
+    pause = None
+    if isinstance(closeout, dict):
+        pause = pause_outcome(closeout, state.get("operator_pause_attestation"))
+        if pause == "confirmed_by_host" and not terminal.get("scheduler_pause_confirmed"):
+            pause = "unconfirmed"
+    return {"implementation": "all_phases_accepted" if accepted else "unverified",
+            "verification": "passed" if evidence.get("final_verification_passed") else "unverified",
+            "phase_verdict": review.get("verdict") if isinstance(review, dict) else None,
+            "final_deep_review": deep, "pause": pause,
+            "promotion": "eligible" if ready else "blocked"}
+
+
 def validate_terminal_closeout(state: Dict[str, Any], automation_status: Optional[str],
                                 errors: List[Finding]) -> Dict[str, Any]:
     """A parsed config is observational data, never a scheduler receipt."""
     closeout = state.get("terminal_closeout")
     result = {"present": closeout is not None, "scheduler_pause_confirmed": False,
               "required_action": None}
+    requires_proof = runner_binding(state) == "bound_scheduled" and normalized(state.get("status")) == "completed"
+    if requires_proof and (not isinstance(closeout, dict) or closeout.get("status") not in ("paused", "already_paused")):
+        add(errors, "terminal_receipt_unproven", "Completion requires scheduler confirmation.")
     if closeout is None:
         return result
     if not isinstance(closeout, dict):
@@ -1024,13 +1305,36 @@ def validate_terminal_closeout(state: Dict[str, Any], automation_status: Optiona
     result.update(status=closeout.get("status"), required_action=closeout.get("required_action"))
     receipt = closeout.get("receipt")
     if closeout.get("status") in {"paused", "already_paused"}:
-        verified = (isinstance(receipt, dict) and receipt.get("paused") is True
-                    and receipt.get("readback_status") == "PAUSED"
-                    and receipt.get("scheduler_authoritative") is True
-                    and bool(receipt.get("source")) and bool(receipt.get("observed_revision"))
-                    and receipt.get("runner_id") == closeout.get("runner_id")
-                    and receipt.get("request_id") == closeout.get("intent_id")
-                    and bool(receipt.get("settings_sha256")))
+        from .automation import RunnerError, automation_id_from_state, verify_pause_receipt
+
+        # Rebuild the receipt from its bound observation, not just a success flag.
+        runner_id = automation_id_from_state(state)
+        try:
+            scope = {"id": runner_id}
+            binding = state.get("automation") or {}
+            if binding.get("cwd"):
+                scope["cwds"] = [binding["cwd"]]
+            if binding.get("project_id"):
+                scope["target"] = {"type": "project", "project_id": binding["project_id"]}
+            if binding.get("execution_environment"):
+                scope["execution_environment"] = binding["execution_environment"]
+            expected = verify_pause_receipt(closeout.get("last_readback"), scope, closeout.get("request"))
+            expected["status"] = closeout["status"]
+            verified = (isinstance(receipt, dict) and runner_id == closeout.get("runner_id")
+                        and expected["request_id"] == closeout.get("intent_id")
+                        and (not closeout.get("attempts")
+                             or expected["observed_revision"] != closeout["request"]["expected_revision"])
+                        and all(receipt.get(key) == value for key, value in expected.items())
+                        and receipt.get("paused") is True and receipt.get("scheduler_authoritative") is True)
+            if requires_proof:
+                # A stall receipt or one from a different binding cannot close delivery.
+                verified = (verified and closeout.get("context") == "completion"
+                            and binding.get("settings_sha256", expected["settings_sha256"]) == expected["settings_sha256"]
+                            and state.get("pause_outcome", "confirmed_by_host") == "confirmed_by_host"
+                            and state.get("configured_automation_status", "PAUSED") == "PAUSED"
+                            and binding.get("status", "PAUSED") == "PAUSED")
+        except (RunnerError, KeyError, TypeError, ValueError, AttributeError):
+            verified = False
         if not verified:
             add(errors, "terminal_receipt_unproven", "Successful terminal outcome lacks an authoritative identity-bound PAUSED receipt.")
         elif automation_status == "ACTIVE":
@@ -1167,6 +1471,12 @@ def validate_final_deep_review_gate(
         )
 
     if status == "waived-by-human":
+        if state.get("delivery_profile"):
+            waiver = state.get("final_deep_review_waiver")
+            if (not valid_waiver(waiver, "finalization") or waiver.get("candidate_digest") != state.get("candidate_digest")):
+                add(errors, "invalid_final_waiver", "Require the human actor, scoped reason, candidate and waiver timestamp.")
+            else:
+                result["waiver_reason"] = waiver_reason = waiver["reason"]
         if not waiver_reason:
             add(
                 errors,
@@ -1267,7 +1577,8 @@ def validate_lifecycle_filename(roadmap_path: Optional[Path], header: Dict[str, 
 
 
 def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Optional[str], *,
-             host_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+             host_capabilities: Optional[Dict[str, Any]] = None, roadmap_path: str = "",
+             automation_dir: str = "", context: str = "interactive", runner_root: Optional[Path] = None) -> Dict[str, Any]:
     errors: List[Finding] = []
     warnings: List[Finding] = []
     info: List[Finding] = []
@@ -1284,8 +1595,35 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
         schemas[schema_name] = schema
         schema_paths[schema_name] = str(schema_path) if schema_path else None
 
+    if not roadmap_slug and not automation_dir:
+        if roadmap_path:
+            stem = lifecycle_roadmap_stem(Path(roadmap_path)) or ""
+            # Some project slugs include the word "roadmap" (e.g. demo-roadmap).
+            choices = unique([stem, stem.removesuffix("_roadmap")])
+            matches = [slug for slug in choices if any(p.is_file() for p in state_candidates(repo_root, slug_forms(slug)))]
+            if len(matches) > 1:
+                add(errors, "ambiguous_roadmap_slug", "Provide the roadmap slug or automation directory.")
+                return {"errors": errors, "warnings": warnings, "info": info}
+            roadmap_slug = matches[0] if matches else choices[-1]
+        elif automation_id:
+            roadmap_slug = automation_id.removesuffix("-delivery")
+    if roadmap_slug and (Path(roadmap_slug).name != roadmap_slug or roadmap_slug == ".."):
+        add(errors, "invalid_roadmap_slug", "Roadmap slug must be a single directory name.")
+        return {"errors": errors, "warnings": warnings, "info": info}
     forms = slug_forms(roadmap_slug)
-    if not automation_id:
+    if automation_id and (Path(automation_id).name != automation_id or automation_id == ".."):
+        add(errors, "invalid_automation_id", "Automation ID must be a single directory name.")
+        return {"errors": errors, "warnings": warnings, "info": info}
+    state_file, state = choose_state_file(repo_root, forms, errors, automation_dir)
+    binding = runner_binding(state or {})
+    if binding == "ambiguous":
+        add(errors, "ambiguous_binding", "Resolve runner ownership explicitly before delivery.", state_file)
+    try:
+        automation_id = inspection_runner(state or {}, automation_id, context)
+    except RunnerError as exc:
+        add(errors, exc.code, str(exc), state_file)
+        automation_id = None
+    if not automation_id and binding is None and context != "ci":
         automation_id = find_automation_id(forms, warnings)
 
     automation_toml: Optional[Path] = None
@@ -1295,7 +1633,7 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
     blocked_remediation_guard = False
     automation_data: Dict[str, Any] = {}
     if automation_id:
-        automation_toml = AUTOMATIONS_DIR / automation_id / "automation.toml"
+        automation_toml = (runner_root or _runner_root()) / automation_id / "automation.toml"
         if automation_toml.exists():
             try:
                 automation_data = parse_minimal_toml(automation_toml)
@@ -1306,12 +1644,11 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
             automation_prompt = str(automation_data.get("prompt") or "")
             hard_stop_guard = has_hard_stop_guard(automation_prompt)
             blocked_remediation_guard = has_blocked_remediation_guard(automation_prompt)
-        else:
+        elif "runner_binding" not in (state or {}):
             add(warnings, "missing_automation_config", "Automation config does not exist.", automation_toml)
-    else:
+    elif binding is None and context != "ci":
         add(warnings, "automation_config_not_found", "No automation config was found for the supplied slug.")
 
-    state_file, state = choose_state_file(repo_root, forms, errors)
     state_dir = state_file.parent if state_file else None
     delivery_log = state_dir / "delivery_log.md" if state_dir else None
     review_dir = state_dir / "reviews" if state_dir else None
@@ -1348,23 +1685,15 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
     elif not delivery_log.is_file():
         add(errors, "delivery_log_not_file", "Delivery log path is not a file.", delivery_log)
 
-    review_schema_report = None
-    if review_dir is not None:
-        review_schema_report = validate_review_verdicts(
-            review_dir,
-            errors,
-            warnings,
-            schemas.get("review_artifact"),
-            legacy_mode=bool(state_schema_report and state_schema_report.get("mode") == "compatibility"),
-        )
-
-    state_roadmap_value = state.get("roadmap")
-    roadmap_path = resolve_repo_path(repo_root, str(state_roadmap_value)) if state_roadmap_value else None
+    roadmap_value = roadmap_path or state.get("roadmap")
+    roadmap_path = resolve_repo_path(repo_root, str(roadmap_value)) if roadmap_value else None
     roadmap_text = None
     roadmap_header: Dict[str, str] = {}
     if not roadmap_path:
         add(errors, "missing_state_roadmap", "State does not define a roadmap path.")
-    elif not roadmap_path.exists():
+    elif not roadmap_path.resolve().is_relative_to(repo_root):
+        add(errors, "invalid_roadmap_path", "Roadmap must be inside the repository.")
+    elif not roadmap_path.is_file():
         add(errors, "missing_roadmap_file", "Roadmap path from state does not exist.", roadmap_path)
     else:
         roadmap_text = read_text(roadmap_path, errors, "roadmap_unreadable")
@@ -1372,7 +1701,24 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
             roadmap_header = parse_roadmap_header(roadmap_text)
 
     complete = is_complete_state(state, roadmap_header)
+    review_schema_report = None
+    valid_reviews: Dict[Path, Dict[str, Any]] = {}
+    # Git does not preserve an empty directory in a new checkout.
+    if review_dir is not None and (review_dir.exists() or review_dir.is_symlink() or review_due(state, complete)):
+        review_schema_report = validate_review_verdicts(
+            review_dir,
+            errors,
+            warnings,
+            schemas.get("review_artifact"),
+            legacy_mode=bool(state_schema_report and state_schema_report.get("mode") == "compatibility"),
+            valid_reviews=valid_reviews,
+            prompt_file=resolve_repo_path(repo_root, str(state.get("final_deep_review_prompt_file")
+                                                        or state.get("deep_review_prompt") or "")),
+        )
+
+    review_status = review_evidence_status(repo_root, state, complete, valid_reviews, errors)
     validate_lifecycle_filename(roadmap_path, roadmap_header, complete, errors, warnings)
+    validate_review_records(repo_root, state_file, state, complete, errors, info, relocated=bool(automation_dir))
 
     if roadmap_header:
         state_phase = normalized(state.get("current_phase"))
@@ -1406,6 +1752,12 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
     approval_policy = read_approval_policy(repo_root, state_file, state) if state_file else None
     if approval_policy is not None:
         errors.extend(approval_policy.get("errors", []))
+        if approval_policy["present"] and approval_policy["fallback_reason"] not in {"invalid_json", "unreadable"}:
+            path = Path(approval_policy["path"])
+            try:
+                apply_schema_errors("approval_policy", load_json_object(path), schemas.get("approval_policy"), path, errors)
+            except JsonObjectError as exc:
+                add(errors, "approval_policy_schema_error", str(exc), path)
     approval_policy_state = validate_approval_policy_state(
         state,
         approval_policy,
@@ -1422,7 +1774,16 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
     run_log_schema_report = validate_run_log_schema(state_file, schemas.get("automation_run_log"), errors) if state_file else None
     operator_alert = validate_operator_alert(repo_root, state_dir, state, errors, warnings) if state_dir else None
     terminal_closeout = validate_terminal_closeout(state, automation_status, errors)
+    facts = delivery_facts(repo_root, state, terminal_closeout)
+    if state.get("implementation_status") == "all_phases_accepted":
+        if facts["verification"] != "passed":
+            add(errors, "final_candidate_changed", "Recheck the recorded candidate and verification receipts.")
+        if (state.get("final_deep_review_status") == "prompt-prepared"
+                and facts["final_deep_review"] != "prompt_prepared"):
+            add(errors, "invalid_review_packet", "Require the original distinct independent review packet.")
     completion_flow = validate_completion_flow(repo_root, state, complete, operator_alert, automation_status, approval_policy, errors, warnings)
+    if terminal_closeout["scheduler_pause_confirmed"]:
+        completion_flow["automation_should_be_paused"] = False
     final_deep_review = validate_final_deep_review_gate(repo_root, state_dir, state, complete, errors, warnings)
     deep_review_prompt = Path(str(final_deep_review["prompt"])) if final_deep_review.get("prompt") else None
     activation_reconciliation = manual_activation_reconciliation(
@@ -1441,6 +1802,23 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
         if model_policy.get(key):
             control_state[key] = model_policy[key]
     control_plan = control_plan_for_readback(control_state, approval_policy, automation_data, repo_root, automation_id, host_capabilities=host_capabilities)
+    saved = state.get("automation") if isinstance(state.get("automation"), dict) else {}
+    configured = state.get("configured_automation_status") or saved.get("status")
+    legacy_setup = (
+        "runner_binding" not in state and not saved.get("project_id")
+        and not state.get("configured_execution_environment") and not complete
+        and state.get("status") in {"not_started", "blocked"} and state.get("run_count") == 0
+        and configured == "PAUSED" and automation_status == "ACTIVE"
+        and automation_data.get("id") == automation_id == saved.get("id")
+        and automation_data.get("cwds") == [str(repo_root)] and state_resolved_roadmap_prompt
+        and hard_stop_guard and blocked_remediation_guard and activation_reconciliation["model_policy_clean"]
+    )
+    if legacy_setup:
+        add(info, "legacy_activation_pending", "Check project and environment before reconciling first activation.", automation_toml)
+    if (configured and automation_data and configured != automation_status and not legacy_setup
+            and control_plan["action"] != "reconcile_activation"):
+        add(errors, "automation_status_mismatch",
+            f"Recorded runner status {configured!r} differs from observed {automation_status!r}.", automation_toml)
     if activation_reconciliation.get("available"):
         add(
             info,
@@ -1475,6 +1853,11 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
         add(info, "review_dir", "Checked review directory.", review_dir)
 
     return {
+        "delivery_profile": state.get("delivery_profile", "strict"),
+        "runner_binding": binding,
+        "invocation_context": context,
+        "observed_host_status": host_observation(automation_data),
+        "desired_runner_status": state.get("desired_runner_status"),
         "automation_id": automation_id,
         "automation_status": automation_status,
         "automation_toml": path_for_report(automation_toml),
@@ -1497,12 +1880,14 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
         "operator_alert": operator_alert,
         "completion_flow": completion_flow,
         "terminal_closeout": terminal_closeout,
+        "delivery_facts": facts,
         "final_deep_review": final_deep_review,
         "repo_root": str(repo_root),
         "roadmap_slug": roadmap_slug or state.get("roadmap_slug"),
         "state_file": path_for_report(state_file),
         "delivery_log": path_for_report(delivery_log),
         "review_dir": path_for_report(review_dir),
+        "review_evidence_status": review_status,
         "roadmap_path": path_for_report(roadmap_path),
         "roadmap_status": roadmap_header.get("status"),
         "roadmap_current_phase": roadmap_header.get("current phase"),
@@ -1521,6 +1906,11 @@ def validate(repo_root: Path, roadmap_slug: Optional[str], automation_id: Option
 
 def print_text(report: Dict[str, Any]) -> None:
     for key in (
+        "delivery_profile",
+        "runner_binding",
+        "invocation_context",
+        "observed_host_status",
+        "desired_runner_status",
         "automation_id",
         "automation_status",
         "roadmap_path",

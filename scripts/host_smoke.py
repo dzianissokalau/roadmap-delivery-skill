@@ -31,6 +31,7 @@ CLAUDE_REQUIRED_FILES = (
     "skills/roadmap-delivery-skill/references/phase-loop.md",
     "agents/reviewer.md",
     "hooks/hooks.json",
+    "hooks/scripts/launch.sh",
     "hooks/roadmap_delivery_safety.py",
 )
 LIVE_CHECK_NAMES = {
@@ -93,7 +94,7 @@ def load_json_output(proc: subprocess.CompletedProcess[str]) -> Dict[str, Any]:
     return value
 
 
-def copy_demo_repo(repo_root: Path, smoke_root: Path, timeout: float) -> Path:
+def copy_demo_repo(repo_root: Path, smoke_root: Path, timeout: float, env: Dict[str, str]) -> Path:
     source = repo_root / "examples" / "demo-roadmap"
     target = smoke_root / "demo-roadmap"
     shutil.copytree(source, target)
@@ -113,7 +114,7 @@ def copy_demo_repo(repo_root: Path, smoke_root: Path, timeout: float) -> Path:
         ],
     )
     for command in commands:
-        proc = run_command(command, cwd=target, timeout=timeout, replacements=replacements)
+        proc = run_command(command, cwd=target, env=env, timeout=timeout, replacements=replacements)
         if proc.returncode != 0:
             detail = sanitize(proc.stderr or proc.stdout, replacements)
             raise RuntimeError(f"{command[0]} failed while preparing demo fixture: {detail}")
@@ -139,13 +140,11 @@ def prepare_demo_automation(codex_home: Path, demo_repo: Path) -> None:
 
 
 def codex_env(repo_root: Path, smoke_root: Path, codex_home: Path) -> Dict[str, str]:
-    env = os.environ.copy()
+    env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_NOSYSTEM": "1"}
     env["HOME"] = str(smoke_root / "home")
     env["CODEX_HOME"] = str(codex_home)
     env["AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR"] = str(codex_home / "automations")
     env["PYTHONPYCACHEPREFIX"] = str(smoke_root / "pycache")
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
     env["PYTHONNOUSERSITE"] = "1"
     Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
     return env
@@ -258,7 +257,7 @@ def run_codex_help(
             "Codex binary is not available on PATH.",
             reason="codex_binary_not_found",
         )
-    proc = run_command([binary, "--help"], cwd=repo_root, env=env, timeout=timeout, replacements=replacements)
+    proc = run_command([str(Path(binary).resolve()), "--help"], cwd=smoke_root, env=env, timeout=timeout, replacements=replacements)
     if proc.returncode != 0:
         detail = sanitize(proc.stderr or proc.stdout, replacements)
         return check(
@@ -290,15 +289,12 @@ def prepare_claude_plugin(repo_root: Path, smoke_root: Path) -> tuple[Path, Path
     return plugin_root, plugin_root / "skills" / "roadmap-delivery-skill"
 
 
-def claude_env(repo_root: Path, smoke_root: Path, plugin_root: Path) -> Dict[str, str]:
-    env = os.environ.copy()
+def claude_env(smoke_root: Path) -> Dict[str, str]:
+    env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_NOSYSTEM": "1"}
     env["HOME"] = str(smoke_root / "home")
     env["CLAUDE_CONFIG_DIR"] = str(smoke_root / "claude" / "config")
-    env["CLAUDE_PLUGIN_DIR"] = str(plugin_root.parent)
     env["AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR"] = str(smoke_root / ".automation-readback" / "automations")
     env["PYTHONPYCACHEPREFIX"] = str(smoke_root / "pycache")
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
     env["PYTHONNOUSERSITE"] = "1"
     Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
     Path(env["CLAUDE_CONFIG_DIR"]).mkdir(parents=True, exist_ok=True)
@@ -352,15 +348,19 @@ def run_claude_hook_guard(
     timeout: float,
 ) -> Dict[str, Any]:
     replacements = ((smoke_root, "$SMOKE_HOME"), (repo_root, "$REPO_ROOT"))
+    config = json.loads((plugin_root / "hooks/hooks.json").read_text(encoding="utf-8"))
+    handler = config["hooks"]["PreToolUse"][0]["hooks"][0]
+    argv = [handler["command"], *[arg.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin_root))
+                                  for arg in handler["args"]]]
     payload = {
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "git reset --hard HEAD~1"},
     }
     proc = run_command(
-        [sys.executable, str(plugin_root / "hooks" / "roadmap_delivery_safety.py"), "guard-bash"],
-        cwd=repo_root,
-        env=env,
+        argv,
+        cwd=smoke_root / "demo-roadmap",
+        env={**env, "PATH": str(Path(sys.executable).parent) + os.pathsep + env["PATH"]},
         timeout=timeout,
         replacements=replacements,
         input_text=json.dumps(payload),
@@ -398,6 +398,7 @@ def run_claude_hook_guard(
 def run_claude_help(
     *,
     binary_name: str,
+    plugin_root: Path,
     repo_root: Path,
     smoke_root: Path,
     env: Dict[str, str],
@@ -412,7 +413,8 @@ def run_claude_help(
             "Claude binary is not available on PATH.",
             reason="claude_binary_not_found",
         )
-    proc = run_command([binary, "--help"], cwd=repo_root, env=env, timeout=timeout, replacements=replacements)
+    proc = run_command([str(Path(binary).resolve()), "--plugin-dir", str(plugin_root), "--help"],
+                       cwd=smoke_root, env=env, timeout=timeout, replacements=replacements)
     if proc.returncode != 0:
         detail = sanitize(proc.stderr or proc.stdout, replacements)
         return check(
@@ -432,7 +434,7 @@ def run_claude_help(
     return check(
         "claude_binary_help",
         "passed",
-        "Claude binary returned help output with the temporary plugin directory.",
+        "Claude returned help with --plugin-dir. Plugin loading is unverified.",
     )
 
 
@@ -505,12 +507,12 @@ def run_codex(args: argparse.Namespace) -> Dict[str, Any]:
     checks.append(check("package_layout", "passed", "Generated Codex package layout contains required files."))
 
     with tempfile.TemporaryDirectory(prefix="roadmap-codex-smoke-") as tmp:
-        smoke_root = Path(tmp)
+        smoke_root = Path(tmp).resolve()
         try:
             codex_home, skill_target = prepare_codex_home(repo_root, smoke_root)
-            demo_repo = copy_demo_repo(repo_root, smoke_root, args.timeout)
-            prepare_demo_automation(codex_home, demo_repo)
             env = codex_env(repo_root, smoke_root, codex_home)
+            demo_repo = copy_demo_repo(repo_root, smoke_root, args.timeout, env)
+            prepare_demo_automation(codex_home, demo_repo)
             checks.append(
                 check(
                     "temporary_codex_home",
@@ -580,11 +582,11 @@ def run_claude(args: argparse.Namespace) -> Dict[str, Any]:
     checks.append(check_claude_manifest(plugin_source, repo_root))
 
     with tempfile.TemporaryDirectory(prefix="roadmap-claude-smoke-") as tmp:
-        smoke_root = Path(tmp)
+        smoke_root = Path(tmp).resolve()
         try:
             plugin_root, skill_target = prepare_claude_plugin(repo_root, smoke_root)
-            demo_repo = copy_demo_repo(repo_root, smoke_root, args.timeout)
-            env = claude_env(repo_root, smoke_root, plugin_root)
+            env = claude_env(smoke_root)
+            demo_repo = copy_demo_repo(repo_root, smoke_root, args.timeout, env)
             prepare_claude_demo_automation(env, demo_repo)
             checks.append(
                 check(
@@ -616,6 +618,7 @@ def run_claude(args: argparse.Namespace) -> Dict[str, Any]:
             checks.append(
                 run_claude_help(
                     binary_name=args.claude_binary,
+                    plugin_root=plugin_root,
                     repo_root=repo_root,
                     smoke_root=smoke_root,
                     env=env,

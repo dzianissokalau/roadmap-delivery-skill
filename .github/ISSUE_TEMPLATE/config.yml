@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security concern privately
+    url: https://github.com/dzianissokalau/roadmap-delivery-skill/security/policy
+    about: Read the disclosure steps before sharing any details.
+  - name: Contributor workflow
+    url: https://github.com/dzianissokalau/roadmap-delivery-skill/blob/main/CONTRIBUTING.md
+    about: Run focused checks and prepare a small change locally.

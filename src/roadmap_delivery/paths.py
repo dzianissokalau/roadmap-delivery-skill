@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 from typing import Dict, Iterable, List, Optional, TypeVar
 
@@ -77,22 +77,26 @@ def extract_roadmap_references(
     require_roadmap_suffix: bool = False,
 ) -> List[Path]:
     refs: List[Path] = []
-    patterns = (
-        r"/Users/[^`'\"\s]+?\.md",
-        r"roadmaps/[^`'\"\s]+?\.md",
+    # Consume the whole token once. A foreign drive or UNC path must never
+    # produce a second, apparently local "roadmaps/..." reference.
+    start = r"(?:/(?!/)|[A-Za-z]:[\\/]|\\\\|(?:\.[\\/])?roadmaps[\\/])"
+    pattern = re.compile(
+        rf"""(?P<quote>[\x60'"])(?P<quoted>{start}[^`'"\n]+?\.md)(?P=quote)"""
+        rf"""|(?<![\w:/\\.-])(?P<bare>{start}[^`'"\s<>]+?\.md)(?![\w/\\-])"""
     )
-    for pattern in patterns:
-        for match in re.findall(pattern, prompt):
-            path = Path(match)
-            if require_roadmap_suffix:
-                if not (path.name == "roadmap.md" or path.name.endswith("_roadmap.md")):
-                    continue
-            elif "roadmap" not in path.name:
+    for match in pattern.finditer(prompt):
+        token = match["quoted"] or match["bare"]
+        windows = PureWindowsPath(token)
+        path = Path(windows.as_posix() if windows.drive or "\\" in token else token)
+        if require_roadmap_suffix:
+            if path.name != "roadmap.md" and not path.name.endswith("_roadmap.md"):
                 continue
-            if not path.is_absolute():
-                path = repo_root / path
-            if path not in refs:
-                refs.append(path)
+        elif "roadmap" not in path.name:
+            continue
+        if not path.is_absolute() and not windows.is_absolute():
+            path = repo_root / path
+        if path not in refs:
+            refs.append(path)
     return refs
 
 
@@ -135,18 +139,19 @@ def runtime_resource_root() -> Path:
     import sys
     from . import __version__
 
+    if not (3, 11) <= sys.version_info[:2] < (3, 15):
+        raise ValueError("Roadmap delivery requires Python 3.11 through 3.14.")
     development = package_repo_root()
     if development is not None:
         return development
-    if sys.version_info[:2] != (3, 12):
-        raise ValueError("Portable roadmap-delivery requires Python 3.12; select a Python 3.12 interpreter.")
     package = Path(__file__).resolve().parent
     resources = package / "_resources"
     try:
         manifest = json.loads((resources / "runtime-manifest.json").read_text(encoding="utf-8"))
         if not isinstance(manifest, dict):
             raise ValueError("Invalid runtime/resource manifest; reinstall the complete package.")
-        if manifest.get("schema_version") != 1 or manifest.get("version") != __version__:
+        if (manifest.get("schema_version") != 1 or manifest.get("version") != __version__
+                or manifest.get("python") != ">=3.11,<3.15"):
             raise ValueError("Mixed runtime/resource versions; reinstall the complete package.")
         expected = manifest["files"]
         required = {"_resources/VERSION", "__init__.py", "paths.py"}
@@ -169,5 +174,4 @@ def runtime_resource_root() -> Path:
 
 # Every installed command imports paths, including the separate CLI and planners.
 # Check before any command can mutate a target project or host fixture.
-if package_repo_root() is None:
-    runtime_resource_root()
+runtime_resource_root()

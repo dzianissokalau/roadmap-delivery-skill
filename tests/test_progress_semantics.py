@@ -66,6 +66,69 @@ class SemanticFixture:
 
 
 class ProgressSemanticsTests(unittest.TestCase):
+    def test_t06_public_repair_requires_current_evidence_and_resets_once(self):
+        from tests.fixtures.public_readiness.offline import cli, init_repo, offline_env
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            env = offline_env(base)
+            root = base / "repo"
+            init_repo(root, env)
+            f = SemanticFixture(root, 3)
+            args = ("--roadmap-slug", "fixture", "--json")
+
+            def progress(operation, attempt, *extra):
+                result = cli(root, env, "progress", *args, operation, "--run-id", attempt, *extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)
+
+            progress("--start-run", "blocked")
+            prior = progress("--record-run", "blocked")
+            self.assertEqual((prior["stalled_run_count"], prior["max_stalled_runs"]), (1, 3))
+            progress("--start-run", "repair")
+            file = base / "repair.json"
+            file.write_text(json.dumps(f.evidence("blocker_resolved")))
+            f.check.write_text("Check failed on reinspection.\n")
+            failed = cli(root, env, "progress", *args, "--record-run", "--run-id", "repair",
+                         "--evidence-file", str(file))
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(f.state()["stalled_run_count"], 1)
+            self.assertEqual(f.state()["blocked_reason"], "Missing local artifact")
+            f.check.write_text("Original missing artifact restored and verified.\n")
+            file.write_text(json.dumps(f.evidence("blocker_resolved")))
+            verified = progress("--record-run", "repair", "--evidence-file", str(file))
+            self.assertEqual((verified["run_count"], verified["stalled_run_count"]), (2, 0))
+            self.assertIsNone(f.state()["blocked_reason"])
+            self.assertTrue(progress("--record-run", "repair")["duplicate"])
+            self.assertEqual(f.state()["run_count"], 2)
+
+    def test_unrelated_work_cannot_reset_an_open_blocker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SemanticFixture(tmp, 3)
+            f.start("blocked")
+            f.finish()
+            f.start("repair")
+            saved = f.path.read_bytes()
+            for kind in ("criterion_satisfied", "accepted_phase_work"):
+                with self.assertRaisesRegex(ProgressSignatureError, "original blocker"):
+                    f.finish(semantic_evidence=f.evidence(kind))
+                self.assertEqual(f.path.read_bytes(), saved)
+            result = f.finish(semantic_evidence=f.evidence("blocker_resolved"))
+            self.assertEqual((result["run_count"], result["stalled_run_count"]), (2, 0))
+            self.assertTrue(f.finish("repair")["duplicate"])
+
+    def test_alert_is_never_criterion_evidence(self):
+        from roadmap_delivery.alerts import write_alert
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SemanticFixture(tmp, status="delivering", blocked_reason=None)
+            f.start("check")
+            result = write_alert(f.root, f.path, kind="blocked", reason="Still waiting")
+            tampered = f.evidence("criterion_satisfied", current={
+                "status": "passed", "artifact": result["alert_file_relative"],
+                "artifact_sha256": digest(Path(result["alert_file"]))})
+            with self.assertRaisesRegex(ProgressSignatureError, "Bookkeeping"):
+                f.finish(semantic_evidence=tampered)
+            self.assertEqual(f.finish()["stalled_run_count"], 1)
+
     def test_blocker_discovered_at_threshold_has_new_identity_for_each_occurrence(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = SemanticFixture(tmp, status="not_started", blocked_reason=None)
@@ -96,6 +159,19 @@ class ProgressSemanticsTests(unittest.TestCase):
             f.review.write_text("Verdict: needs-fix\nC2-work previously had `Verdict: delivered`.\n")
             with self.assertRaisesRegex(ProgressSignatureError, "delivered review"):
                 f.finish("review-quote", semantic_evidence=f.evidence())
+
+    def test_accepted_work_uses_only_unquoted_matching_declarations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SemanticFixture(tmp, status="delivering", blocked_reason=None)
+            f.start("declared")
+            f.review.write_text("Verdict: delivered\n## Verdict\ndelivered\n> C2-work accepted\n")
+            with self.assertRaisesRegex(ProgressSignatureError, "criterion-specific"):
+                f.finish("declared", semantic_evidence=f.evidence())
+            f.review.write_text("C2-work accepted\nVerdict: delivered\n## Verdict\nblocked\n")
+            with self.assertRaisesRegex(ProgressSignatureError, "criterion-specific"):
+                f.finish("declared", semantic_evidence=f.evidence())
+            f.review.write_text("C2-work accepted\nVerdict: delivered\n## Verdict\ndelivered\n")
+            self.assertTrue(f.finish("declared", semantic_evidence=f.evidence())["progress_detected"])
 
     def test_persistent_completion_cannot_be_reopened_by_recovery_or_repair(self):
         for marker in ({"status": "completed_pending_pause"}, {"all_phases_complete": True}):
@@ -208,7 +284,7 @@ class ProgressSemanticsTests(unittest.TestCase):
 
     def test_accepted_work_deduplicates_increment_and_revision_across_run_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
-            f = SemanticFixture(tmp, 10)
+            f = SemanticFixture(tmp, 10, status="delivering", blocked_reason=None)
             f.start("one")
             self.assertTrue(f.finish("one", semantic_evidence=f.evidence())["progress_detected"])
             for n in range(2, 5):
@@ -225,7 +301,7 @@ class ProgressSemanticsTests(unittest.TestCase):
 
     def test_newly_satisfied_check_counts_once_even_with_new_artifact_and_proof(self):
         with tempfile.TemporaryDirectory() as tmp:
-            f = SemanticFixture(tmp, 4)
+            f = SemanticFixture(tmp, 4, status="delivering", blocked_reason=None)
             f.start("first")
             self.assertTrue(f.finish("first", semantic_evidence=f.evidence("criterion_satisfied"))["progress_detected"])
             f.artifact.write_text("new revision with repeated passing criterion\n")
@@ -287,7 +363,8 @@ class ProgressSemanticsTests(unittest.TestCase):
     def test_interrupted_outcome_recovery_with_and_without_progress(self):
         for progress in (False, True):
             with self.subTest(progress=progress), tempfile.TemporaryDirectory() as tmp:
-                f = SemanticFixture(tmp, 4); f.start("interrupted")
+                f = SemanticFixture(tmp, 4, status="delivering", blocked_reason=None)
+                f.start("interrupted")
                 r = f.finish(outcome="interrupted", semantic_evidence=f.evidence() if progress else [])
                 self.assertEqual(r["stalled_run_count"], 0 if progress else 1)
                 self.assertEqual(f.state()["run_count"], 1)
@@ -432,6 +509,42 @@ class ProgressSemanticsTests(unittest.TestCase):
                 self.assertEqual(plan["stage"], "terminal_reconciliation")
                 self.assertNotIn("run_count", plan["proposed_state_changes"])
                 self.assertFalse(plan["extract_phase"])
+
+    def test_run_zero_blocker_repair_validates_strict(self):
+        from tests.fixtures.public_readiness.offline import cli, init_repo, offline_env
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = offline_env(base)
+            root = base / "repo"
+            init_repo(root, env, "codex/fixture-phase-2")
+            state = json.loads((Path(__file__).parent / "fixtures/lite/delivery_state.json").read_text())
+            state.update(roadmap="roadmaps/in_progress_fixture.md", roadmap_slug="fixture", current_phase="Phase 2 - Fixture",
+                         status="blocked", blocked_reason="Missing local artifact", branch="codex/fixture-phase-2")
+            fixture = SemanticFixture(root, **state)
+            (root / "roadmaps").mkdir()
+            (root / fixture.state()["roadmap"]).write_text("Status: In Progress\nCurrent phase: Phase 2 - Fixture\n")
+            (fixture.directory / "delivery_log.md").write_text("# Log\n")
+            (fixture.directory / "phase_model_policy.json").unlink()
+            evidence = root / "repair.json"
+            evidence.write_text(json.dumps(fixture.evidence("blocker_resolved")))
+            args = ("--roadmap-slug", "fixture", "--json")
+            result = cli(root, env, "progress", *args, "--resolve-blocker", "--evidence-file", str(evidence))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(fixture.state()["run_count"], 0)
+            report = cli(root, env, "validate", *args, "--strict", "--allow-warning", "worktree_dirty")
+            self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+            journal = json.loads((fixture.directory / "automation_run_log.jsonl").read_text())
+            self.assertEqual(journal["event_type"], "blocker_repaired")
+            self.assertEqual(journal["result"]["run_count"], 0)
+
+    def test_future_version_cannot_be_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SemanticFixture(tmp, schema_version=99)
+            before = f.path.read_bytes()
+            with self.assertRaisesRegex(ProgressSignatureError, "Unsupported"):
+                f.start("unsafe")
+            self.assertEqual(f.path.read_bytes(), before)
+            self.assertFalse((f.directory / "automation_run_log.jsonl").exists())
 
     def test_journal_schema_rejects_missing_outcome_and_duplicate_event_keys(self):
         from roadmap_delivery.validation import validate_json_schema

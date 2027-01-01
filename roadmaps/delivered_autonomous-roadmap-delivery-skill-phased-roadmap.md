@@ -35,6 +35,8 @@ Phase 3 note: Delivered after approved narrow escalation wrote the installed ski
 Phase 2 note: Delivered after approved narrow escalation for updating `$CODEX_HOME/skills/autonomous-roadmap-delivery/SKILL.md`.
 Phase 1 note: Delivered after approved narrow escalation for creating and updating `$CODEX_HOME/skills/autonomous-roadmap-delivery`.
 
+[Public delivery summary](../automation/autonomous-roadmap-delivery-skill/publication_review.md)
+
 ## Source Inputs
 
 This roadmap distills three source documents into an implementation plan for:
@@ -50,20 +52,13 @@ Source documents:
 
 ## Automation Artifacts
 
-Phase-gated delivery artifacts for this roadmap live under:
+Local run records stay private under the following directory.
 
 ```text
 automation/autonomous-roadmap-delivery-skill/
 ```
 
-Current files:
-
-- `automation/autonomous-roadmap-delivery-skill/automation_guide.md`
-- `automation/autonomous-roadmap-delivery-skill/delivery_state.json`
-- `automation/autonomous-roadmap-delivery-skill/delivery_log.md`
-- `automation/autonomous-roadmap-delivery-skill/review_fix_state.json`
-- `automation/autonomous-roadmap-delivery-skill/review_fix_log.md`
-- `automation/autonomous-roadmap-delivery-skill/reviews/`
+Only the public summary and ignore rules travel with a fresh checkout.
 
 Codex app automation:
 

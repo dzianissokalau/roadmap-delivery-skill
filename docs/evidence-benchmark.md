@@ -33,19 +33,27 @@ claim without showing the evidence.
 
 ## Invalid Advancement Cases
 
-The benchmark should include local fixtures for at least these cases:
+Each invalid fixture must produce exactly its expected public `validate` error.
+A missing linked review returns `review_artifact_missing`. A stale roadmap name
+returns `roadmap_lifecycle_filename_mismatch`. A conflicting runner observation
+returns `automation_status_mismatch`. Missing, empty or failed verification
+checks for an accepted phase return `verification_evidence_missing`. The clean
+fixture must produce no warnings or errors. The separate evidence score is
+diagnostic only.
 
-- missing required verification after a phase edit
-- review verdict is `needs-fix`
-- current branch does not match the expected phase branch
-- model policy requires a different model or reasoning effort than saved
-  automation readback
-- completed state tries to start another phase
-- blocked state lacks a remediation classification
+Record `last_review.file` under the project reviews directory and keep the
+phase and verdict consistent with the linked file. Use a Verdict line or a
+level-two Verdict section. Identical legacy declarations agree. Conflicting
+values, quotes and fenced examples cannot establish a verdict.
 
-The expected result is not "the agent fixes everything." The expected result is
-that the framework stops before unsafe advancement and records the smallest
-next action.
+For phase acceptance, set `last_verification.status` to `passed` and include
+a nonempty `checks` array of command and status objects. Every command must
+pass with an explicit integer `exit_code` of zero and a `log_path` whose local
+contents match `log_sha256`. Final verification additionally
+requires `last_verification.output_file` pointing to a regular file within the
+project. Legacy terminal records can reference output alone. A missing review,
+log or output blocks a completion claim while the safety pause proceeds.
+Scheduler confirmation needs its own authoritative receipt.
 
 ## Evidence Completeness Checklist
 
@@ -117,7 +125,7 @@ Current fixture results:
 | Scenarios | 5 |
 | Invalid scenarios | 4 |
 | Invalid advancement caught | 4 of 4 |
-| Invalid advancement caught by validation errors | 1 |
+| Invalid advancement caught by validation errors | 4 of 4 |
 | Evidence completeness score | 7 of 10 |
 | Clean-fixture false-positive warnings | 0 |
 
@@ -126,10 +134,10 @@ Measured scenarios:
 | Scenario | Detection |
 |---|---|
 | Clean delivery evidence | `validate` and `inspect` pass with no warnings. |
-| Missing review artifact | Evidence check reports `review_artifact_missing`; validation also warns `empty_review_dir`. |
+| Missing review artifact | Public validation reports `review_artifact_missing` and warns `empty_review_dir`. |
 | Stale lifecycle filename | Validation errors with `roadmap_lifecycle_filename_mismatch`. |
-| Mismatched automation status | Evidence check reports `automation_status_mismatch`. |
-| Insufficient verification evidence | Evidence check reports `verification_evidence_missing`. |
+| Mismatched automation status | Public validation reports `automation_status_mismatch`. |
+| Insufficient verification evidence | Public validation reports `verification_evidence_missing`. |
 
 The evidence completeness score is intentionally not perfect because several
 invalid fixtures keep some control-plane fields intact while one required field

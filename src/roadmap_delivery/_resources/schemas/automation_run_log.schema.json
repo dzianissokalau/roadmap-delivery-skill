@@ -73,9 +73,7 @@
           "type": "boolean"
         },
         "schema_version": {
-          "not": {
-            "const": 2
-          }
+          "const": 1
         }
       },
       "additionalProperties": true
@@ -135,9 +133,7 @@
           ]
         },
         "schema_version": {
-          "not": {
-            "const": 2
-          }
+          "const": 1
         }
       },
       "additionalProperties": true
@@ -199,6 +195,7 @@
               "required": [
                 "schema_version",
                 "revision",
+                "attempt_epoch",
                 "consumed_events",
                 "migration"
               ],
@@ -210,6 +207,10 @@
                   "type": "integer",
                   "minimum": 0
                 },
+                "attempt_epoch": {
+                  "type": "integer",
+                  "minimum": 0
+                },
                 "consumed_events": {
                   "type": "array",
                   "items": {
@@ -218,9 +219,35 @@
                   "uniqueItems": true
                 },
                 "migration": {
-                  "type": "object"
+                  "type": "object",
+                  "required": [
+                    "baseline_run_count",
+                    "baseline_stalled_run_count",
+                    "legacy_run_ids",
+                    "uncertain_history"
+                  ],
+                  "properties": {
+                    "baseline_run_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "baseline_stalled_run_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "legacy_run_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "uncertain_history": {
+                      "type": "boolean"
+                    }
+                  }
                 }
-              }
+              },
+              "description": "Versioned semantic ledger; journal revision and consumed events survive duplicate/recovered runs."
             },
             "run_count": {
               "type": "integer",
@@ -234,7 +261,13 @@
               "type": [
                 "object",
                 "null"
-              ]
+              ],
+              "properties": {
+                "attempt_epoch": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           }
         },
@@ -287,8 +320,65 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "criterion_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "blocker_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "increment_id": {
+                "type": "string",
+                "minLength": 1
               }
-            }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "accepted_phase_work"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "criterion_id",
+                    "increment_id"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "criterion_satisfied"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "criterion_id"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "blocker_resolved"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "blocker_id"
+                  ]
+                }
+              }
+            ]
           }
         },
         "result": {
@@ -305,7 +395,7 @@
             },
             "run_count": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 0
             },
             "stalled_run_count": {
               "type": "integer",
@@ -314,6 +404,14 @@
             "threshold_reached": {
               "type": "boolean"
             }
+          }
+        },
+        "repair_keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },
@@ -334,6 +432,33 @@
               "semantic_progress_evidence",
               "result"
             ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "blocker_repaired"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "result",
+              "semantic_progress_evidence",
+              "repair_keys"
+            ]
+          },
+          "else": {
+            "properties": {
+              "result": {
+                "properties": {
+                  "run_count": {
+                    "minimum": 1
+                  }
+                }
+              }
+            }
           }
         }
       ],

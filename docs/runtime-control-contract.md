@@ -34,7 +34,10 @@ Runner input separates `expected` identity (id, project_id, cwd and execution
 environment) from `observed` host readback (including status, model, reasoning
 and prompt_guards). `capabilities.readback` and `capabilities.status_update`
 must be explicitly true before their corresponding effects can be relied on.
-An already-PAUSED runner needs readback support only. File-based CLI inspection
+An already-PAUSED runner needs no update capability. For a confirmation plan,
+`observed` must include `evidence_kind: confirmed_by_host`,
+`scheduler_authoritative: true`, `source` and `revision` from the trusted host.
+A plan is not a persisted receipt. File-based CLI inspection
 does not infer host capability or successful scheduler pause from file text.
 The legacy TOML fallback can leave inline project identity unavailable; until
 Phase 3 fixes parsing, use an explicit observed runner snapshot to resolve that
@@ -240,6 +243,14 @@ a finite budget; unsupported, stale, denied and malformed outcomes need a concre
 remaining action. Retrying the same effect uses the same key and reconciles an
 already applied effect; no duplicate alert/effect or phase restart after a crash.
 
+For terminal PAUSED readback a trusted adapter supplies the full `config`,
+`source`, explicit `revision`, `scheduler_authoritative: true` and
+`evidence_kind: confirmed_by_host`. This is an adapter contract, not independent
+authentication of arbitrary JSON. An operator UI report is `attested_by_operator`,
+never authoritative. Preserve it separately. Do not combine it with a local
+digest or retrofit a label onto historical evidence. Legacy ACTIVE observations
+can request a pause; legacy PAUSED evidence needs fresh host confirmation.
+
 External host actions are emitted once per reserved attempt. The caller records
 `request_id`, `attempt`, `status` and `source` through `--external-outcome` before
 another attempt can be reserved. Read-only inspection emits no second action;
@@ -318,3 +329,230 @@ replays. Owners replace baseline-only defects with passing regression assertions
 against expected results. Do not leave permanent expected-failure tests or make
 observed broken results the future oracle. Existing generated packages are
 unchanged in Phase 0 because no canonical production/template source changes.
+
+## Hourly wizard baseline on 0.3.1
+
+Run `python3.12 -m unittest tests.test_wizard_lifecycle tests.test_baseline_regressions tests.test_runtime_scenarios -v`.
+The T01, T04 and T05 probes use the public CLI in fresh Git repositories with
+temporary homes and runner stores. Each starts with the following input.
+
+```bash
+python3.12 -m roadmap_delivery.cli wizard --repo-root "$PROJECT" \
+  --roadmap-slug fixture --automation-id fixture --cadence hourly \
+  --initial-model fixture-model --reasoning-effort xhigh --write --json
+```
+
+The wizard writes local files and leaves the scheduler alone. Only CLI
+commands can change the generated project. The fake host supplies matching
+identity, prompt guards, model and effort for an ACTIVE observation.
+The 0.3.1 package driver wrote the binding, activation and terminal state
+itself. The current extracted-package driver uses the wizard, bind-runner,
+progress journal and terminal-closeout for the full path. Legacy fault
+fixtures are constructed separately. The following table retains the 0.3.1
+baseline for comparison.
+
+| Probe | Observed at the public boundary | Expected behavior and owner |
+| --- | --- | --- |
+| T01 / R01 | `scaffold.py` records `PLANNED` and `automation.kind=manual`. With matching ACTIVE readback, `plan-control` exits 1 with `runner_status_mismatch`. A different project gives `runner_identity_mismatch`. Both leave the files and zero counters intact. | B1 records setup intent and adds explicit `bind-runner`. B3 reconciles first ACTIVE once from planned or paused setup, preserves counters and refuses mismatched identity. |
+| T04 / R01 | `plan-control --event advance_phase` hits the same status gate. `terminal-closeout` reports `nonterminal`. The wizard path stops here. There is no public completion writer in 0.3.1. | B1–B3 remove the binding and activation barrier. B4 must demonstrate the full public path with final evidence and a separate review prompt or waiver. |
+| T05 / R01 | In a separate hourly project, two `progress --start-run` / `--record-run` pairs without evidence reach 1/2 then 2/2. Replaying the second ID changes no files. With scheduled observations the planner requests an alert and pause. In `automation.py`, closeout sees the stored manual kind, emits one alert and reports `not_applicable` twice, with zero attempts or receipts. | B1 persists the binding. B3 preserves unique accounting and repair order. B4 must issue one status-only request for that binding at threshold, reconcile its receipt and leave truly manual projects alone. |
+| R08 | Changing the wizard effort to `max` reaches post-write schema validation. `wizard_readback_failed` wraps `delivery_state_schema_error` on `required_reasoning_effort` and leaves partial state. | B2 aligns wizard and schema validation before writing. Unsupported choices must leave no artifacts. |
+
+### Separating verification from pause confirmation (T04 / R04)
+
+The independent `TerminalControls` cases start from the existing synthetic
+terminal fixture in separate repositories. They cannot establish that the
+wizard reached completion. The fake host applies only the CLI request payload.
+
+* With local verification present, an acknowledged `--external-outcome`
+  leaves completion pending without a receipt. The pure decision with an
+  identified runner reports `pause_unconfirmed`. Without a new snapshot,
+  the CLI now records `pause_unconfirmed` (exit 4) and preserves the intent. Fresh
+  simulated PAUSED readback via `--runner-snapshot` confirms the same request.
+  Another wake emits no further request.
+* A legacy terminal fixture without an approval policy still requests one
+  status-only pause and accepts matching simulated readback.
+* With the verification output withheld, the same pause succeeds. The
+  receipt is present but completion stays pending because
+  `automation._terminal_evidence` checks the local output file. B2 owns the
+  verification contract. B4 owns independent safety pause, readback and
+  review gates. Neither case certifies a live scheduler.
+
+## Runner ownership and observation
+
+The table above records the 0.3.1 baseline. The binding tests now enforce
+the following contract on the unmodified wizard output. The independent
+terminal inputs remain separate controls for final evidence.
+
+| Field | Lifetime and meaning |
+| --- | --- |
+| `delivery_profile` | The wizard creates `strict` projects. The minimal `lite` fixture is manual and exercises the schema only. |
+| `runner_binding` | The wizard records `manual` without a schedule or `pending_setup` for a cadence. Only a verified local bind creates `bound_scheduled`. |
+| `invocation_context` | Each call selects `interactive` (default), `scheduled` or `ci`. The caller is absent from durable state. CI skips host discovery and refuses binding and terminal writes. |
+| `desired_runner_status` | Scheduled intent starts at `ACTIVE`. A PAUSED observation leaves that intent intact and cannot authorize activation. Manual projects have no desired scheduler status. |
+| `observed_host_status` | Each observation records status, source, UTC observation time, revision and authority. Setup starts at `unknown`. Read-only views report `unavailable` without a host and leave the last durable observation intact. A local configuration digest has no scheduler authority. |
+
+### Binding a scheduled project
+
+Use the wizard preview prompt verbatim when setting up the scheduler separately.
+Supply the independently selected project ID at binding. An optional
+`--project-id` at wizard setup pins it in advance. Use the canonical checkout
+path and the automation ID recorded at setup. For the hourly example above,
+the adapter invokes the following command with its own fresh inputs.
+
+```bash
+python3.12 -m roadmap_delivery.cli bind-runner --repo-root "$PROJECT" \
+  --roadmap-slug fixture --automation-id fixture --project-id "$PROJECT_ID" \
+  --runner-snapshot "$HOST_READBACK" --expected-revision "$REVISION" \
+  --context scheduled --json
+```
+
+The trusted adapter supplies a JSON object with `source`, a nonempty opaque
+`revision`, `scheduler_authoritative: true`, `evidence_kind: confirmed_by_host`
+and the full `config`. Read the expected revision from the host independently.
+A file alone cannot prove freshness or authenticate the adapter. The CLI
+compares the revision and rechecks the input under the local writer lock.
+It never issues a host update. The synthetic adapter in
+`tests/test_wizard_lifecycle.py` supplies this envelope for offline tests.
+
+The config must identify the selected runner, one canonical cwd in `cwds`,
+a project target, the expected execution environment, ACTIVE or PAUSED
+status, and the pinned state-first prompt with terminal and repair guards.
+The local policy must permit state writes. The current phase policy determines
+the exact model and permitted reasoning range. An optional
+`--capabilities-file` constrains the target further. Binding saves an identity,
+configuration digest and observation atomically. An identical replay returns
+`already_bound` without writing. A changed revision or payload requires separate
+reconciliation. First ACTIVE records activation without changing progress.
+A PAUSED binding waits for operator activation and the activation gate.
+
+Use `inspect` or `validate` with a roadmap slug for offline checks. A missing
+host supplies no model evidence for execution. Manual delivery can use the
+interactive caller's model evidence without scheduler files. A terminal
+manual project still needs local evidence. Pending setup or ambiguous
+ownership retains an alert and a pending action without requesting a pause
+or claiming manual completion. Two unique stalls on a bound project exercise
+one status-only request and a matching fake receipt. A repeated wake cannot
+reissue the outstanding request.
+
+### Existing projects
+
+Version 1 remains readable. The low-level manual scaffold retains its legacy
+ownership fields for callers that supply a runner later. Explicit manual
+cadence or a clear manual kind identifies manual delivery. A saved ID with
+a scheduled kind or an ACTIVE or PAUSED observation indicates scheduled
+ownership. The old PLANNED/manual pair without a recorded cadence, conflicting
+IDs and incomplete explicit bindings require an ownership decision. Inspection
+never writes a migration. The bind command requires explicit pending intent
+and refuses to reinterpret a legacy project. Projects without ownership
+metadata retain the existing read-only compatibility path.
+
+## Finalizing the last accepted run
+
+For the hourly wizard, bind the actual scheduler first. Use the public
+progress commands to record the last numbered run with verifier-backed
+accepted work. For a manual project omit the scheduler snapshot.
+
+```bash
+python3.12 -m roadmap_delivery.cli terminal-closeout --repo-root "$PROJECT" \
+  --roadmap-slug fixture --finalize-run "$RUN_ID" \
+  --runner-snapshot "$FRESH_SNAPSHOT" --json
+```
+
+The entry check reads the state-resolved roadmap and journal under the local
+writer lock. It requires one final accepted delivery per numbered phase, in order,
+and the latest closed run ID. Earlier accepted increments, including those
+recovered from interruption, are rechecked and included in the cumulative
+candidate. They cannot replace a completed phase verdict. Each phase ends
+with one trusted verifier covering its accepted criteria. Alongside the semantic evidence, set
+`acceptance_passed` to true, include a concrete `check.command` and
+`check.exit_code` of zero, and bind the review under the project's reviews
+directory. Earlier reviews can reference the same roadmap in the same directory
+before its lifecycle rename. Record Reviewed at, Roadmap, Phase, Provenance and an unambiguous
+delivered verdict in that Markdown. Keep the command output and reviewed
+artifacts available. Use immutable, phase-specific paths for accepted
+evidence. Finalization rechecks each accepted file against its original
+digest. If a later phase overwrites an earlier accepted path, finalization
+stops even when both versions passed their original checks. Versioned
+recovery is outside this contract. See `WizardLifecycle.accept_scope` for
+a worked example.
+
+The verifier records `review.provenance` and the matching `review.attestation`
+from the dispatcher or human operator. Include actor, phase, run_id,
+provenance, sha256 of the review, candidate_digest and contract_digest.
+The candidate is the SHA-256 of the cumulative accepted path-to-hash mapping
+serialized with Python's sorted-key JSON and ensure_ascii=False. The contract
+hash covers the UTF-8 roadmap from its first numbered heading onward. These
+checks detect changes to recorded inputs. They cannot authenticate a person
+or establish completeness of a caller's file inventory.
+
+* Lite accepts self_review or human_review. Only self_review needs no
+  separate receipt.
+* Strict accepts separate_agent or fresh_context_dispatched from a
+  dispatcher with a dispatch_id and distinct actor and executor. It also
+  accepts human_review or human_waiver from the operator. Each waiver names
+  the actor, timezone-aware waived_at, exact scope and reason.
+* An imported label alone confers no additional provenance. Both profiles
+  require an independent final review or a separate finalization waiver.
+
+Entry records the implementation stop and prepares an independent packet.
+The safety pause remains due if that packet needs repair. Closeout writes
+one alert, records the disposition, then reconciles the delivered filename
+and local pointers. Resume with terminal-closeout and fresh readback. Execute
+only a newly returned action_request. An acknowledgement, lost response or
+outstanding request never authorizes a replay. A proven transient rejection
+or confirmed non-execution can consume another bounded reservation after
+reconciliation against the original revision.
+
+The first PAUSED observation must also be consistent with the bound
+scheduler revision. A transition from ACTIVE requires a changed revision.
+The adapter records dispatch uncertainty before entering the host call.
+If the process exits during that interval, a later ACTIVE observation alone
+cannot establish non-execution. Reconcile through the scheduler and supply
+fresh PAUSED evidence. This can require manual follow-up even if interruption
+occurred just before the host received the request.
+
+Inspect and validate expose `delivery_facts` for implementation, verification,
+phase verdict, independent review, pause evidence and promotion. A pending
+independent review keeps promotion blocked. A passed final_review must cover
+finalization on the current candidate with an independent receipt. A
+final_deep_review_waiver binds the same candidate and the finalization scope.
+Eligibility also requires explicit operator promotion_authority for that
+candidate and the promote operation. This report executes no promotion.
+
+### Operator observation
+
+Only a human at a local terminal may use this command. The operator must
+type the runner and intent challenge. Scheduled, CI and noninteractive
+callers cannot attest. Do not enter secrets or raw scheduler payloads.
+
+```bash
+roadmap-delivery confirm-pause --repo-root "$PROJECT" --roadmap-slug fixture \
+  --automation-id "$RUNNER" --intent-id "$INTENT" --actor "$OPERATOR" \
+  --reason "Checked the paused schedule in the host" --evidence "$REFERENCE"
+```
+
+The runtime timestamps the observation. It records attested_by_operator
+without calling the scheduler, resolving the pending pause or creating a
+host receipt. Only confirmed_by_host proves PAUSED. The other pause outcomes
+are requested, unconfirmed, failed, disabled_by_policy and not_applicable.
+Inspect the transport diagnostic and required_action for recovery.
+
+### Offline coverage and live qualification
+
+| Control | Offline evidence | Live disposition |
+| --- | --- | --- |
+| T01 | Hourly wizard binds ACTIVE and recovers PAUSED to ACTIVE once | Untested |
+| T02 | Wrong project, guard, revision and model refused before writes | Untested |
+| T03 | Offline and CI inspection preserve binding | Local check |
+| T04 | CLI completion and extracted packages, separate missing-policy and missing-proof controls | Untested |
+| T05 | Two unique stalls, one request and one alert | Untested |
+| T06 | Third-attempt threshold, second-run repair, independent opt-outs | Local policy checks |
+| T07 | Lost response, refusal, human observation, stale revision, crash and duplicate wakes | Untested |
+| T08 | Approved retarget and refusal of stale or out-of-policy evidence | Untested |
+| T09 | Interrupted activation and revision-bound migration | Untested |
+| T10 | Preflight distinguishes denied examples from actual operations | Local scan |
+
+Only isolated fake schedulers supplied observations. The independent skill
+evaluation is outside the offline harness. The [operator pilot](host-smoke-checks.md#disposable-scheduler-pilot)
+requires separate approval. Live scheduler support remains unverified.

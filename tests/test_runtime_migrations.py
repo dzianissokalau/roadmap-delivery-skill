@@ -17,6 +17,7 @@ from roadmap_delivery.migrations import (
     remember_decision, render_prompt, resume_migration, rollback_plan, validate_plan,
 )
 from roadmap_delivery.state import load_json_object, write_json_object
+from tests.fixtures.public_readiness.offline import init_repo, offline_env
 
 SLUG = "fixture"
 ROADMAP = "roadmaps/not_started_fixture.md"
@@ -72,6 +73,70 @@ def auth(plan, direction="forward"):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_t09_verify_explicit_host_effect_read_only(self):
+        env = offline_env(self.root)
+        repo = self.root / "project"
+        init_repo(repo, env)
+        config = {**CONFIG, "cwds": [str(repo)]}
+        host = FakeMigrationRunner(config)
+        paths = {key: self.root / f"{key}.json" for key in ("before", "plan", "after", "identity")}
+        write_json_object(paths["identity"], {k: config[k] for k in EXPECTED})
+        write_json_object(paths["before"], host.readback(SLUG))
+
+        def invoke(name, *args, code=0):
+            result = subprocess.run([sys.executable, "-m", "roadmap_delivery.cli", name, *args,
+                                     "--policy-file", str(self.policy), "--json"],
+                                    cwd=repo, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+            return json.loads(result.stdout)
+
+        plan = invoke("plan-migration", "--roadmap-slug", SLUG, "--roadmap-path", ROADMAP,
+                      "--expected-file", paths["identity"], "--runner-snapshot", paths["before"])
+        write_json_object(paths["plan"], plan)
+        self.assertEqual(plan["effects"], ["update_prompt_only"])
+        # Simulate an operator applying the approved prompt outside the CLI.
+        host.config["prompt"] = plan["after"]["prompt"]
+        host.revision += 1
+        snapshot = {**host.readback(SLUG), "evidence_kind": "confirmed_by_host"}
+
+        def verify(data, code=0, revision="2"):
+            write_json_object(paths["after"], data)
+            before = {p: p.read_bytes() for p in (*paths.values(), self.policy)}
+            result = invoke("verify-migration", "--plan-file", paths["plan"], "--expected-revision",
+                            revision, "--runner-snapshot", paths["after"], code=code)
+            self.assertEqual(before, {p: p.read_bytes() for p in before})
+            self.assertTrue(result["read_only"])
+            return result
+
+        for mutation, expected in [
+            ({"evidence_kind": "operator_report"}, "unsupported"),
+            ({"scheduler_authoritative": False}, "unsupported"),
+            ({"revision": "old"}, "stale_revision"),
+            ({"config": {**host.config, "id": "other"}}, "identity_mismatch"),
+            ({"config": {**host.config, "prompt": config["prompt"]}}, "readback_mismatch"),
+            ({"config": {**host.config, "notificationPolicy": None}}, "readback_mismatch"),
+        ]:
+            result = verify({**snapshot, **mutation}, code=2)
+            self.assertIsNone(result["receipt"])
+            self.assertEqual(result["errors"][0]["code"], expected)
+        self.assertIsNone(verify({**snapshot, "revision": "1"}, code=2, revision="1")["receipt"])
+        result = verify(snapshot)
+        self.assertEqual(result["receipt"]["observed_revision"], "2")
+        self.assertEqual(result["receipt"]["plan_id"], plan["plan_id"])
+        state = record_verified_migration({"run_count": 9, "stalled_run_count": 1}, plan, result)
+        self.assertEqual((state["run_count"], state["stalled_run_count"]), (9, 1))
+        self.assertEqual(state["migration_history"], [result["receipt"]])
+        self.assertEqual(host.requests, [])
+        write_json_object(self.policy, {**POLICY, "pause_automation_on_completion": False})
+        self.assertEqual(verify(snapshot, code=2)["errors"][0]["code"], "policy_mismatch")
+
+    def test_relevant_revision_change_stops_before_effect(self):
+        host = FakeMigrationRunner()
+        plan = self.build(host)
+        host.revision += 1
+        self.assertEqual(self.apply(host, plan)["status"], "needs-decision")
+        self.assertFalse(host.requests)
+
     def build(self, host, policy=POLICY, policy_path=None):
         return build(host, policy, str(self.policy) if policy_path is None else policy_path)
 
@@ -93,7 +158,10 @@ class MigrationTests(unittest.TestCase):
         fixture_root = Path(__file__).parent / "fixtures/runtime-reliability/migrations"
         for rev, text in LEGACY_PROMPTS.items():
             with self.subTest(rev=rev):
-                self.assertEqual((fixture_root/(rev.replace("^", "-parent")+".txt")).read_text(), text+"\n")
+                if rev == "phase-6-v3":
+                    self.assertEqual(digest(text), "d524c4c4ed28126b74a010c254c561baf9e9e6b4f12fbbd14557f2c1eee0b079")
+                else:
+                    self.assertEqual((fixture_root/(rev.replace("^", "-parent")+".txt")).read_text(), text+"\n")
                 host = FakeMigrationRunner({**CONFIG, "prompt": render_prompt(SLUG, text, roadmap=ROADMAP)})
                 before = copy.deepcopy(host.config)
                 plan = self.build(host)
@@ -303,6 +371,20 @@ class MigrationTests(unittest.TestCase):
         second=self.apply(host,plan,authority=None)
         self.assertFalse(second["ask_again"])
         self.assertEqual(raw,self.journal.read_bytes())
+
+    def test_journal_and_policy_must_share_a_lock_and_not_alias(self):
+        host = FakeMigrationRunner()
+        plan = self.build(host)
+        other = self.root / "other"
+        other.mkdir()
+        link = self.root / "link.json"
+        link.symlink_to(other / "journal.json")
+        for journal in (link, other / "journal.json", self.policy, self.root / ".progress.lock"):
+            with self.subTest(path=journal), self.assertRaisesRegex(RunnerError, "same directory"):
+                resume_migration(plan, journal, adapter=host, authority=auth(plan), policy_path=self.policy)
+        self.assertFalse(host.requests)
+        self.assertEqual(load_json_object(self.policy), POLICY)
+        self.assertEqual(list(other.iterdir()), [])
 
     def test_policy_write_scope_is_bound_to_exact_authorized_path(self):
         legacy={k:v for k,v in POLICY.items() if not k.startswith("pause_automation_on_")}

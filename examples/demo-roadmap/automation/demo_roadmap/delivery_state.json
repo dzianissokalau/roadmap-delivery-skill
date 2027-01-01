@@ -14,11 +14,17 @@
     "checks": [
       {
         "command": "python3 -m roadmap_delivery.cli validate --repo-root examples/demo-roadmap --roadmap-slug demo-roadmap --json",
-        "status": "passed"
+        "status": "passed",
+        "exit_code": 0,
+        "log_path": "automation/demo_roadmap/phase-0-checks.txt",
+        "log_sha256": "f47e05655549f97ab66be7749d3af24b35ab9e00f1568e6b38fb3ea17897608f"
       },
       {
         "command": "git diff --check",
-        "status": "passed"
+        "status": "passed",
+        "exit_code": 0,
+        "log_path": "automation/demo_roadmap/phase-0-checks.txt",
+        "log_sha256": "f47e05655549f97ab66be7749d3af24b35ab9e00f1568e6b38fb3ea17897608f"
       }
     ]
   },

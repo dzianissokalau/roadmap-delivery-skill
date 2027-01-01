@@ -6,6 +6,8 @@ Last updated: 2026-06-01
 Next action: Promoted to main; release publication and installed-skill synchronization remain separate approvals.
 Blocked by: None.
 
+[Public delivery summary](../automation/autonomous-operation-modes-and-adaptive-control/publication_review.md)
+
 ## Purpose
 
 This roadmap closes three operational gaps found while running Roadmap Delivery

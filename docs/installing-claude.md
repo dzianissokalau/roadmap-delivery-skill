@@ -14,15 +14,19 @@ boundary.
 
 ## Portable Runtime And Python Migration
 
-This package now requires **Python 3.12** (`>=3.12,<3.13`). The previous
-Python 3.9+ declaration is retired for installed runtime execution. Python 3.12
-provides the TOML parser in its standard library; no pip, tomli, network download,
-or globally installed Python library is required by a skill-directory install.
-For helpers, use a local Python 3.12 interpreter explicitly when `python3` selects
-an older version. For automatic hooks, **`python3.12` must be on the PATH inherited
-by Claude Code**. Launch Claude from that environment and verify `python3.12 --version`
-there; running a helper with an absolute interpreter does not configure hook PATH.
-The hooks use exec-form `python3.12`, never an ambiguous `python3`.
+For the 0.4.0 candidate, use CPython 3.12.16 on macOS arm64. The runtime
+accepts Python 3.11 through 3.14. Other pairs are unverified. See
+[compatibility](compatibility.md). All skill helpers use the standard library.
+
+Hooks use `/bin/sh` with separate path arguments. On a trusted PATH the
+launcher probes `python3`, then `python3.14` through `python3.11`, then
+`python`. It runs the first compatible interpreter with `-I -S`. Run Claude
+from the project directory or a subdirectory. The hooks stop searching at
+the nearest Git boundary. In unrelated projects they return silently, even
+when Python is unavailable. With no compatible interpreter, the fallback
+checks the process working directory for delivery state before returning a
+diagnostic. Keep the working directory aligned with the session.
+
 Claude Code **v2.1.295 or later** is required for the configured fail-closed
 `onFailure: "block"` behavior on shell-safety and prompt hooks. A missing interpreter,
 damaged runtime, or timeout must be repaired before those actions can proceed.
@@ -79,7 +83,7 @@ export BUILD_PYTHON=/path/to/python3.12-with-local-build-tools
 
 The build backend is an explicit build-time prerequisite, not a hidden runtime
 dependency. If absent, provision it separately before installation; fixtures
-never download it. The supported Python 3.12 runtime is tested with site packages
+never download it. The reference interpreter is tested with site packages
 disabled for skill/release installs and a fresh venv for local CLI installation.
 Other Python versions are outside the current verified portable support range.
 
@@ -93,7 +97,7 @@ touching an active plugin directory:
 export SMOKE_HOME="$(mktemp -d)"
 python3 scripts/build_release.py --output-dir dist --json
 mkdir -p "$SMOKE_HOME/claude/plugins/roadmap-delivery"
-tar -xzf dist/roadmap-delivery-claude-plugin-0.3.0.tar.gz \
+tar -xzf dist/roadmap-delivery-claude-plugin-0.4.0.tar.gz \
   -C "$SMOKE_HOME/claude/plugins/roadmap-delivery" \
   --strip-components=1
 ```
@@ -119,14 +123,14 @@ publish, sync an installed plugin, or use credentials.
 
 | Area | Claude package evidence |
 |---|---|
-| Required metadata | `dist/claude/.claude-plugin/plugin.json` declares plugin identity, version `0.3.0`, author, description, and Apache-2.0 license; release notes and the release manifest record checksums and package identity. |
+| Required metadata | `dist/claude/.claude-plugin/plugin.json` declares plugin identity, version `0.4.0`, author, description, and Apache-2.0 license; release notes and the release manifest record checksums and package identity. |
 | Package contents | `.claude-plugin/plugin.json`, `README.md`, `skills/roadmap-delivery-skill/`, `agents/reviewer.md`, and `hooks/` are generated from adapter metadata and checked by `python3 scripts/build_adapters.py --adapter claude --check`. |
-| Compatibility limits | Support is limited to the generated local Claude Code plugin package, file-backed validators, repository-local review artifacts, safety hook reminders, and optional live `claude --help` smoke coverage. |
+| Compatibility limits | Support is limited to the generated local Claude Code plugin package, file-backed validators, repository-local review artifacts, safety hook reminders, and optional `claude --plugin-dir <plugin-root> --help` smoke coverage. |
 | Privacy limits | Release-bound packages must exclude `automation/`, `roadmaps/`, `.git/`, `.codex/`, local alerts, review transcripts, private paths, and credentials; run `python3 scripts/check_release_privacy.py --repo-root .`. |
 | Submission blockers | Marketplace submission, package registry upload, branch or tag pushes, repository setting changes, installed-plugin synchronization, and credential use require explicit human approval. |
 
 The native Claude path for this repository is the generated local plugin
-package. Manual fallback is direct staging into an isolated `CLAUDE_PLUGIN_DIR`
+package. Manual fallback uses [local plugin loading](https://code.claude.com/docs/en/plugins/overview) with `--plugin-dir`
 after the checks above pass.
 
 ## Stage An Isolated Plugin
@@ -146,7 +150,7 @@ and extract the Claude plugin package into the same isolated plugin directory:
 ```bash
 python3 scripts/build_release.py --output-dir dist --json
 mkdir -p "$SMOKE_HOME/claude/plugins/roadmap-delivery"
-tar -xzf dist/roadmap-delivery-claude-plugin-0.3.0.tar.gz \
+tar -xzf dist/roadmap-delivery-claude-plugin-0.4.0.tar.gz \
   -C "$SMOKE_HOME/claude/plugins/roadmap-delivery" \
   --strip-components=1
 ```
@@ -155,7 +159,9 @@ If the `claude` binary is installed, this optional host check should return
 usage text:
 
 ```bash
-CLAUDE_PLUGIN_DIR="$SMOKE_HOME/claude/plugins" claude --help
+mkdir -p "$SMOKE_HOME/home" "$SMOKE_HOME/claude/config"
+HOME="$SMOKE_HOME/home" CLAUDE_CONFIG_DIR="$SMOKE_HOME/claude/config" \
+  claude --plugin-dir "$SMOKE_HOME/claude/plugins/roadmap-delivery" --help
 ```
 
 If `claude` is not installed, skip only the host binary check. The plugin
@@ -174,10 +180,11 @@ plugin package without touching an active Claude configuration:
 python3 scripts/host_smoke.py --host claude --isolated-home --json
 ```
 
-The harness stages `dist/claude/` under a temporary `CLAUDE_PLUGIN_DIR`, runs
+The harness stages `dist/claude/` in a temporary directory, runs
 file-backed demo roadmap validation with temporary automation readback,
 verifies the generated hook guard asks before destructive git commands, and
-then runs `claude --help` only when the binary is available. Missing `claude`
+then runs `claude --plugin-dir <plugin-root> --help` only when the binary is
+available. Help output establishes binary availability only. Missing `claude`
 is reported as `skipped`; it is not treated as a passed live check.
 
 Hook checks are conservative guardrails and reminders. They are not complete

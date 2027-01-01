@@ -185,6 +185,26 @@ class AdapterParityTests(unittest.TestCase):
                 self.assertEqual(snapshot["adapter"], adapter)
                 self.assertEqual(snapshot["files"], actual)
 
+    def test_license_is_at_each_package_root_only(self):
+        for adapter in SNAPSHOTS:
+            with self.subTest(adapter=adapter):
+                report = self.report_for(adapter)
+                files = [item for item in report["files"] if Path(item["path"]).name == "LICENSE"]
+                self.assertEqual([(item["path"], item["mode"]) for item in files], [("LICENSE", "0644")])
+                root = Path(report["output_dir"])
+                self.assertEqual((root / "LICENSE").read_bytes(), (REPO_ROOT / "LICENSE").read_bytes())
+                self.assertFalse(any(root.rglob("NOTICE")))
+
+    def test_distributed_network_guidance_matches_core(self):
+        relative = Path("references/network-blocker-remediation.md")
+        expected = (REPO_ROOT / "core" / relative).read_bytes()
+        for adapter in SNAPSHOTS:
+            with self.subTest(adapter=adapter):
+                root = Path(self.report_for(adapter)["output_dir"])
+                if adapter == "claude":
+                    root = root / "skills/roadmap-delivery-skill"
+                self.assertEqual((root / relative).read_bytes(), expected)
+
     def test_required_core_workflow_rules_are_present_in_each_adapter_package(self):
         for adapter in ("codex", "claude"):
             corpus = self.package_corpus(adapter)

@@ -10,12 +10,16 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+
+if not (3, 11) <= sys.version_info[:2] < (3, 15):
+    raise SystemExit("Roadmap delivery requires Python 3.11 through 3.14.")
+
 import tomllib
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -50,6 +54,7 @@ CLI_SOURCE_PATHS = (
     "src",
 )
 SCHEMA_PATHS = (
+    "LICENSE",
     "VERSION",
     "schemas",
 )
@@ -124,13 +129,23 @@ def validate_release_inputs(repo_root: Path, version: str) -> None:
         metadata = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ReleaseBuildError(f"Cannot read package metadata: {exc}") from exc
-    if metadata.get("project", {}).get("version") != version:
+    project = metadata.get("project")
+    if not isinstance(project, dict) or project.get("version") != version:
         raise ReleaseBuildError("pyproject.toml project.version must match VERSION")
+    if project.get("requires-python") != ">=3.11,<3.15":
+        raise ReleaseBuildError("project.requires-python must match the portable runtime")
+    if project.get("license") != {"file": "LICENSE"}:
+        raise ReleaseBuildError("pyproject.toml project.license must reference LICENSE")
+    resources = repo_root / "src/roadmap_delivery/_resources"
+    if (resources / "VERSION").read_text(encoding="utf-8").strip() != version:
+        raise ReleaseBuildError("CLI resource version must match VERSION")
 
     release_notes = repo_root / release_notes_path(version)
     if not release_notes.is_file():
         raise ReleaseBuildError(f"Release notes are missing for {version}: {release_notes.relative_to(repo_root)}")
     release_notes_text = release_notes.read_text(encoding="utf-8")
+    if release_notes_text.partition("\n")[0] != f"# Release Notes {version}":
+        raise ReleaseBuildError("Release notes title must match VERSION")
     required_note_sections = (
         "## Release Artifacts",
         "## Local Verification",
@@ -145,10 +160,21 @@ def validate_release_inputs(repo_root: Path, version: str) -> None:
         )
 
     changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
-    if f"## {version} " not in changelog:
-        raise ReleaseBuildError(f"CHANGELOG.md does not contain an entry for {version}")
-    if "Compatibility Notes" not in changelog:
+    entries = re.split(r"(?m)^## ", changelog)
+    if len(entries) < 2 or not entries[1].startswith(f"{version} "):
+        raise ReleaseBuildError(f"CHANGELOG.md must start with an entry for {version}")
+    if "### Compatibility Notes" not in entries[1]:
         raise ReleaseBuildError("CHANGELOG.md must identify compatibility notes")
+
+    license_bytes = (repo_root / "LICENSE").read_bytes()
+    if not license_bytes.strip():
+        raise ReleaseBuildError("missing_license: empty root LICENSE")
+    for folder in (CODEX_SKILL_ROOT, CLAUDE_PLUGIN_ROOT):
+        license_path = repo_root / folder / "LICENSE"
+        if not license_path.is_file():
+            raise ReleaseBuildError(f"missing_license: {folder}")
+        if license_path.read_bytes() != license_bytes:
+            raise ReleaseBuildError(f"license_mismatch: {folder}")
 
     skill_root = repo_root / CODEX_SKILL_ROOT
     for required in ("SKILL.md", "references/phase-loop.md", "scripts/validate_delivery_artifacts.py"):
@@ -206,112 +232,88 @@ def should_skip_file(path: Path) -> bool:
     return path.name == ".DS_Store" or path.suffix == ".pyc" or "__pycache__" in path.parts or generated_metadata
 
 
+PRIVATE_PARTS = {"automation", "roadmaps", ".git", ".codex"}
+
+
+def safe_member(name: str) -> bool:
+    parts = name.split("/")
+    return (name.isprintable() and "\\" not in name and ":" not in name
+            and all(part not in {"", ".", ".."} and part.casefold() not in PRIVATE_PARTS for part in parts))
+
+
 def iter_release_files(repo_root: Path, paths: Sequence[str]) -> Iterable[Tuple[Path, Path]]:
+    def visit(path: Path) -> Iterable[Tuple[Path, Path]]:
+        relative = path.relative_to(repo_root)
+        if path.is_symlink():
+            raise ReleaseBuildError("unsafe_symlink in release inputs")
+        if path != repo_root and not safe_member(relative.as_posix()):
+            raise ReleaseBuildError("Unsafe or private release input")
+        if path.is_dir():
+            for child in sorted(path.iterdir()):
+                yield from visit(child)
+        elif not path.is_file():
+            raise ReleaseBuildError("Missing or non-regular release input")
+        elif not should_skip_file(relative):
+            yield relative, path
+
     for raw_path in paths:
-        rel_root = safe_relative_path(raw_path, field="release path")
-        root = repo_root / rel_root
-        if not root.exists():
-            raise ReleaseBuildError(f"Release path does not exist: {raw_path}")
-        if root.is_symlink():
-            raise ReleaseBuildError(f"Release path must not be a symlink: {raw_path}")
-        if root.is_file():
-            if not should_skip_file(root):
-                yield rel_root, root
-            continue
-        for candidate in sorted(path for path in root.rglob("*") if path.is_file()):
-            if candidate.is_symlink():
-                raise ReleaseBuildError(f"Release file must not be a symlink: {candidate}")
-            if should_skip_file(candidate):
-                continue
-            yield candidate.relative_to(repo_root), candidate
+        relative = safe_relative_path(raw_path, field="release path")
+        path = repo_root / relative
+        if any((repo_root / parent).is_symlink() for parent in relative.parents):
+            raise ReleaseBuildError("unsafe_symlink in release inputs")
+        yield from visit(path)
+
+
+def check_checkout_inputs(root: Path) -> None:
+    # An extracted source archive has no index. Still check every member
+    # before invoking the adapter builders, even in that case.
+    selected = {rel.as_posix() for rel, _ in iter_release_files(root, SOURCE_PATHS)}
+    if (root / ".git").is_symlink():
+        raise ReleaseBuildError("unsafe_symlink in checkout metadata")
+    if not (root / ".git").exists():
+        return
+    result = subprocess.run(
+        ["git", "ls-files", "--cached", "-z", "--", *SOURCE_PATHS], cwd=root, capture_output=True,
+    )
+    if result.returncode:
+        raise ReleaseBuildError("Cannot verify release inputs against the Git index")
+    tracked = {os.fsdecode(name) for name in result.stdout.split(b"\0") if name}
+    if selected - tracked:
+        raise ReleaseBuildError("untracked_source: unexpected file under a release input")
+    if tracked - selected:
+        raise ReleaseBuildError("Missing or excluded tracked release input")
+
+
+def package_modes(report: Dict[str, Any]) -> Dict[str, int]:
+    """Use renderer declarations instead of filesystem execute bits."""
+    return {row["path"]: int(row.get("mode", "0644"), 8) for row in report["files"]}
 
 
 def archive_name(spec: ArtifactSpec, rel_path: Path) -> str:
-    if spec.strip_prefix:
-        strip = PurePosixPath(spec.strip_prefix)
-        rel_posix = PurePosixPath(rel_path.as_posix())
-        try:
-            rel_posix = rel_posix.relative_to(strip)
-        except ValueError as exc:
-            raise ReleaseBuildError(f"{rel_path} is outside strip prefix {spec.strip_prefix}") from exc
-    else:
-        rel_posix = PurePosixPath(rel_path.as_posix())
-    name = PurePosixPath(spec.prefix) / rel_posix
-    if name.is_absolute() or ".." in name.parts:
-        raise ReleaseBuildError(f"Archive member escapes release root: {name}")
-    return name.as_posix()
+    relative = rel_path.relative_to(spec.strip_prefix) if spec.strip_prefix else rel_path
+    name = f"{spec.prefix}/{relative.as_posix()}"
+    if not safe_member(name):
+        raise ReleaseBuildError("Archive member escapes release root")
+    return name
 
 
-def normalized_mode(path: Path) -> int:
-    return 0o755 if os.access(path, os.X_OK) else 0o644
-
-
-def write_tar_gz(repo_root: Path, output_path: Path, spec: ArtifactSpec) -> BuiltArtifact:
+def write_tar_gz(repo_root: Path, output_path: Path, spec: ArtifactSpec, modes: Dict[str, int]) -> BuiltArtifact:
     files = list(iter_release_files(repo_root, spec.paths))
     if not files:
         raise ReleaseBuildError(f"No files selected for {spec.kind}")
 
-    tar_buffer = io.BytesIO()
-    with tarfile.open(fileobj=tar_buffer, mode="w") as archive:
-        for rel_path, source_path in files:
-            data = source_path.read_bytes()
-            info = tarfile.TarInfo(archive_name(spec, rel_path))
-            info.size = len(data)
-            info.mtime = 0
-            info.mode = normalized_mode(source_path)
-            info.uid = 0
-            info.gid = 0
-            info.uname = ""
-            info.gname = ""
-            archive.addfile(info, io.BytesIO(data))
-
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("wb") as raw_file:
-        with gzip.GzipFile(fileobj=raw_file, mode="wb", mtime=0) as gzip_file:
-            gzip_file.write(tar_buffer.getvalue())
+        with gzip.GzipFile(filename="", fileobj=raw_file, mode="wb", mtime=0) as stream:
+            with tarfile.open(fileobj=stream, mode="w") as archive:
+                for rel_path, source in files:
+                    name = archive_name(spec, rel_path)
+                    data = source.read_bytes()
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = modes.get(name.split("/", 1)[1], 0o644)
+                    archive.addfile(info, io.BytesIO(data))
     return describe_artifact(spec.kind, output_path)
-
-
-def iter_directory_files(source_root: Path) -> Iterable[Tuple[Path, Path]]:
-    if not source_root.is_dir():
-        raise ReleaseBuildError(f"Release artifact source is not a directory: {source_root}")
-    if source_root.is_symlink():
-        raise ReleaseBuildError(f"Release artifact source must not be a symlink: {source_root}")
-    for candidate in sorted(path for path in source_root.rglob("*") if path.is_file()):
-        if candidate.is_symlink():
-            raise ReleaseBuildError(f"Release file must not be a symlink: {candidate}")
-        if should_skip_file(candidate):
-            continue
-        yield candidate.relative_to(source_root), candidate
-
-
-def write_directory_tar_gz(source_root: Path, output_path: Path, *, kind: str, prefix: str) -> BuiltArtifact:
-    files = list(iter_directory_files(source_root))
-    if not files:
-        raise ReleaseBuildError(f"No files selected for {kind}")
-
-    tar_buffer = io.BytesIO()
-    with tarfile.open(fileobj=tar_buffer, mode="w") as archive:
-        for rel_path, source_path in files:
-            data = source_path.read_bytes()
-            archive_member = PurePosixPath(prefix) / PurePosixPath(rel_path.as_posix())
-            if archive_member.is_absolute() or ".." in archive_member.parts:
-                raise ReleaseBuildError(f"Archive member escapes release root: {archive_member}")
-            info = tarfile.TarInfo(archive_member.as_posix())
-            info.size = len(data)
-            info.mtime = 0
-            info.mode = normalized_mode(source_path)
-            info.uid = 0
-            info.gid = 0
-            info.uname = ""
-            info.gname = ""
-            archive.addfile(info, io.BytesIO(data))
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("wb") as raw_file:
-        with gzip.GzipFile(fileobj=raw_file, mode="wb", mtime=0) as gzip_file:
-            gzip_file.write(tar_buffer.getvalue())
-    return describe_artifact(kind, output_path)
 
 
 def describe_artifact(kind: str, path: Path) -> BuiltArtifact:
@@ -325,106 +327,108 @@ def describe_artifact(kind: str, path: Path) -> BuiltArtifact:
     )
 
 
-def validate_codex_artifact(path: Path, version: str) -> Dict[str, Any]:
-    prefix = f"roadmap-delivery-codex-skill-{version}"
-    required = {
-        f"{prefix}/SKILL.md",
-        f"{prefix}/references/phase-loop.md",
-        f"{prefix}/scripts/validate_delivery_artifacts.py",
-        f"{prefix}/runtime/roadmap_delivery/_resources/runtime-manifest.json",
-        f"{prefix}/runtime/roadmap_delivery/_resources/schemas/delivery_state.schema.json",
-    }
+REQUIRED_FILES = {
+    "source_archive": {"VERSION", "pyproject.toml", "scripts/build_release.py", "src/roadmap_delivery/cli.py"},
+    "cli_source_package": {"VERSION", "pyproject.toml", "src/roadmap_delivery/cli.py"},
+    "schema_bundle": {"VERSION", "schemas/delivery_state.schema.json"},
+    "codex_skill_package": {
+        "SKILL.md", "references/phase-loop.md", "scripts/validate_delivery_artifacts.py",
+        "runtime/roadmap_delivery/_resources/runtime-manifest.json",
+        "runtime/roadmap_delivery/_resources/schemas/delivery_state.schema.json",
+    },
+    "claude_plugin_package": {
+        ".claude-plugin/plugin.json", "README.md", "skills/roadmap-delivery-skill/SKILL.md",
+        "agents/reviewer.md", "hooks/hooks.json", "hooks/roadmap_delivery_safety.py",
+        "hooks/scripts/launch.sh",
+        "skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/runtime-manifest.json",
+    },
+    "generic_markdown_pack": {
+        "README.md", "cli/install.md", "checklists/future-adapter.md", "capabilities/generic.yaml",
+        "schemas/delivery_state.schema.json", "workflow/phase-loop.md",
+    },
+}
+
+
+def validate_artifact(path: Path, spec: ArtifactSpec, version: str, license_bytes: bytes,
+                      modes: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+    """Inspect raw members before reading content. Do not resolve links by name."""
+    required = REQUIRED_FILES[spec.kind] | {"LICENSE"}
+    names = set()
+    seen = set()
+    forbidden = []
+    errors = set()
+    manifest_ok = False
     with tarfile.open(path, "r:gz") as archive:
-        names = set(archive.getnames())
-    missing = sorted(required - names)
-    forbidden = [
-        name
-        for name in names
-        if name.startswith("/")
-        or ".." in PurePosixPath(name).parts
-        or name.startswith(("automation/", "roadmaps/", ".git/"))
-        or ".codex" in PurePosixPath(name).parts
-    ]
-    status = "passed" if not missing and not forbidden else "failed"
+        for member in archive:
+            prefix, _, relative = member.name.partition("/")
+            if (not member.isfile() or not safe_member(member.name) or prefix != spec.prefix
+                    or not relative or relative.casefold() in seen
+                    or (spec.kind == "claude_plugin_package" and relative.endswith("agents/openai.yaml"))):
+                forbidden.append(member.name)
+                continue
+            names.add(relative)
+            seen.add(relative.casefold())
+            if (member.mode not in (0o644, 0o755)
+                    or (modes is not None and member.mode != modes.get(relative, 0o644))):
+                errors.add("wrong_mode")
+            if relative.endswith("/LICENSE"):
+                if spec.kind != "source_archive" or relative not in {
+                    f"{CODEX_SKILL_ROOT}/LICENSE", f"{CLAUDE_PLUGIN_ROOT}/LICENSE",
+                }:
+                    errors.add("misplaced_license")
+            if relative == "LICENSE" or relative.endswith("/LICENSE"):
+                if member.mode != 0o644:
+                    errors.add("wrong_mode")
+                if member.size != len(license_bytes) or archive.extractfile(member).read() != license_bytes:
+                    errors.add("license_mismatch")
+            elif relative == ".claude-plugin/plugin.json" and spec.kind == "claude_plugin_package":
+                try:
+                    metadata = json.load(archive.extractfile(member))
+                    manifest_ok = (isinstance(metadata, dict) and metadata.get("name") == "roadmap-delivery"
+                                   and metadata.get("version") == version)
+                except ValueError:
+                    manifest_ok = False
+    missing = sorted(f"{spec.prefix}/{name}" for name in required - names)
+    if "LICENSE" not in names:
+        errors.add("missing_license")
+    result = {}
+    if spec.kind == "claude_plugin_package":
+        result["manifest_identity_valid"] = manifest_ok
+        if not manifest_ok:
+            errors.add("invalid_plugin_identity")
     return {
-        "status": status,
+        **result,
+        "status": "failed" if missing or forbidden or errors else "passed",
         "required_entries_present": not missing,
         "missing": missing,
         "forbidden_entries": forbidden,
+        "errors": sorted(errors),
         "entries": len(names),
     }
+
+
+def generic_spec(version: str) -> ArtifactSpec:
+    return ArtifactSpec("generic_markdown_pack", generic_artifact_filename(version),
+                        f"roadmap-delivery-generic-markdown-pack-{version}", (".",))
+
+
+def validate_package(path: Path, version: str, kind: str) -> Dict[str, Any]:
+    specs = [*artifact_specs(version), generic_spec(version)]
+    spec = next(item for item in specs if item.kind == kind)
+    license_bytes = (Path(__file__).resolve().parents[1] / "LICENSE").read_bytes()
+    return validate_artifact(path, spec, version, license_bytes)
+
+
+def validate_codex_artifact(path: Path, version: str) -> Dict[str, Any]:
+    return validate_package(path, version, "codex_skill_package")
 
 
 def validate_claude_artifact(path: Path, version: str) -> Dict[str, Any]:
-    prefix = f"roadmap-delivery-claude-plugin-{version}"
-    required = {
-        f"{prefix}/.claude-plugin/plugin.json",
-        f"{prefix}/README.md",
-        f"{prefix}/skills/roadmap-delivery-skill/SKILL.md",
-        f"{prefix}/agents/reviewer.md",
-        f"{prefix}/hooks/hooks.json",
-        f"{prefix}/hooks/roadmap_delivery_safety.py",
-        f"{prefix}/skills/roadmap-delivery-skill/runtime/roadmap_delivery/_resources/runtime-manifest.json",
-    }
-    with tarfile.open(path, "r:gz") as archive:
-        names = set(archive.getnames())
-        manifest_member = archive.extractfile(f"{prefix}/.claude-plugin/plugin.json")
-        manifest = json.loads(manifest_member.read().decode("utf-8")) if manifest_member else {}
-    missing = sorted(required - names)
-    forbidden = [
-        name
-        for name in names
-        if name.startswith("/")
-        or ".." in PurePosixPath(name).parts
-        or "/automation/" in name
-        or "/roadmaps/" in name
-        or "/.git/" in name
-        or ".codex" in PurePosixPath(name).parts
-        or name.endswith("/agents/openai.yaml")
-    ]
-    manifest_ok = manifest.get("name") == "roadmap-delivery" and manifest.get("version") == version
-    status = "passed" if not missing and not forbidden and manifest_ok else "failed"
-    return {
-        "status": status,
-        "required_entries_present": not missing,
-        "manifest_identity_valid": manifest_ok,
-        "missing": missing,
-        "forbidden_entries": forbidden,
-        "entries": len(names),
-    }
+    return validate_package(path, version, "claude_plugin_package")
 
 
 def validate_generic_artifact(path: Path, version: str) -> Dict[str, Any]:
-    prefix = f"roadmap-delivery-generic-markdown-pack-{version}"
-    required = {
-        f"{prefix}/README.md",
-        f"{prefix}/cli/install.md",
-        f"{prefix}/checklists/future-adapter.md",
-        f"{prefix}/capabilities/generic.yaml",
-        f"{prefix}/schemas/delivery_state.schema.json",
-        f"{prefix}/workflow/phase-loop.md",
-    }
-    with tarfile.open(path, "r:gz") as archive:
-        names = set(archive.getnames())
-    missing = sorted(required - names)
-    forbidden = [
-        name
-        for name in names
-        if name.startswith("/")
-        or ".." in PurePosixPath(name).parts
-        or "/automation/" in name
-        or "/roadmaps/" in name
-        or "/.git/" in name
-        or ".codex" in PurePosixPath(name).parts
-    ]
-    status = "passed" if not missing and not forbidden else "failed"
-    return {
-        "status": status,
-        "required_entries_present": not missing,
-        "missing": missing,
-        "forbidden_entries": forbidden,
-        "entries": len(names),
-    }
+    return validate_package(path, version, "generic_markdown_pack")
 
 
 def run_json_command(command: Sequence[str], *, cwd: Path) -> Dict[str, Any]:
@@ -547,6 +551,7 @@ def release_package_metadata(version: str, artifacts: Sequence[BuiltArtifact]) -
 
 
 def build_once(repo_root: Path, output_dir: Path, *, include_paths: bool) -> Dict[str, Any]:
+    check_checkout_inputs(repo_root)
     version = read_version(repo_root)
     validate_release_inputs(repo_root, version)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -565,47 +570,46 @@ def build_once(repo_root: Path, output_dir: Path, *, include_paths: bool) -> Dic
     if codex_check["returncode"] != 0:
         raise ReleaseBuildError("Codex package generation check failed")
 
-    primary_artifacts = [
-        write_tar_gz(repo_root, output_dir / spec.filename, spec)
-        for spec in artifact_specs(version)
-    ]
+    specs = artifact_specs(version)
+    reports = {row["adapter"]: row for row in adapter_check["stdout"]["reports"]}
+    codex_modes = package_modes(reports["codex"])
+    claude_modes = package_modes(reports["claude"])
+    modes = {
+        "codex_skill_package": codex_modes,
+        "claude_plugin_package": claude_modes,
+        "source_archive": {
+            "scripts/build_release.py": 0o755,
+            **{f"{CODEX_SKILL_ROOT}/{name}": mode for name, mode in codex_modes.items()},
+            **{f"{CLAUDE_PLUGIN_ROOT}/{name}": mode for name, mode in claude_modes.items()},
+        },
+    }
+    primary_artifacts = []
+    validations = {}
+    license_bytes = (repo_root / "LICENSE").read_bytes()
+
+    def build_and_verify(root: Path, spec: ArtifactSpec) -> None:
+        declared = modes.get(spec.kind, {})
+        artifact = write_tar_gz(root, output_dir / spec.filename, spec, declared)
+        validation = validate_artifact(artifact.path, spec, version, license_bytes, declared)
+        if validation["status"] != "passed":
+            raise ReleaseBuildError(f"{spec.kind} validation failed: {validation['errors']}")
+        validations[spec.kind] = validation
+        primary_artifacts.append(artifact)
+
+    for spec in specs:
+        build_and_verify(repo_root, spec)
     with tempfile.TemporaryDirectory(prefix="roadmap-delivery-generic-pack-") as generic_dir:
-        generic_root = Path(generic_dir)
+        # macOS may provide a system temp directory through /var or /tmp.
+        generic_root = Path(generic_dir).resolve()
         generic_build = run_json_command(
-            [
-                sys.executable,
-                "scripts/build_adapters.py",
-                "--adapter",
-                "generic",
-                "--write",
-                "--output-root",
-                str(generic_root),
-                "--json",
-            ],
+            [sys.executable, "scripts/build_adapters.py", "--adapter", "generic",
+             "--write", "--output-root", str(generic_root), "--json"],
             cwd=repo_root,
         )
         if generic_build["returncode"] != 0:
             raise ReleaseBuildError("Generic markdown pack generation failed")
-        primary_artifacts.append(
-            write_directory_tar_gz(
-                generic_root / "generic",
-                output_dir / generic_artifact_filename(version),
-                kind="generic_markdown_pack",
-                prefix=f"roadmap-delivery-generic-markdown-pack-{version}",
-            )
-        )
-    codex_artifact = next(item for item in primary_artifacts if item.kind == "codex_skill_package")
-    codex_artifact_validation = validate_codex_artifact(codex_artifact.path, version)
-    if codex_artifact_validation["status"] != "passed":
-        raise ReleaseBuildError("Codex package artifact validation failed")
-    claude_artifact = next(item for item in primary_artifacts if item.kind == "claude_plugin_package")
-    claude_artifact_validation = validate_claude_artifact(claude_artifact.path, version)
-    if claude_artifact_validation["status"] != "passed":
-        raise ReleaseBuildError("Claude plugin artifact validation failed")
-    generic_artifact = next(item for item in primary_artifacts if item.kind == "generic_markdown_pack")
-    generic_artifact_validation = validate_generic_artifact(generic_artifact.path, version)
-    if generic_artifact_validation["status"] != "passed":
-        raise ReleaseBuildError("Generic markdown artifact validation failed")
+        modes["generic_markdown_pack"] = package_modes(generic_build["stdout"]["reports"][0])
+        build_and_verify(generic_root / "generic", generic_spec(version))
 
     manifest_payload = {
         "schema_version": 1,
@@ -631,8 +635,9 @@ def build_once(repo_root: Path, output_dir: Path, *, include_paths: bool) -> Dic
             "claude_plugin_path": CLAUDE_PLUGIN_ROOT,
             "generic_markdown_pack": "documentation-only adapter preparation pack",
             "helper_scripts_remain_wrappers": True,
-            "runtime_dependencies": "Python 3.12 standard library only",
-            "requires_python": ">=3.12,<3.13",
+            "runtime_dependencies": "Python standard library only",
+            "qualified_pairs": ["macOS arm64 CPython 3.12.16"],
+            "requires_python": ">=3.11,<3.15",
             "bundled_resources": "Hash-bound canonical schemas and runtime manifest",
             "legacy_state_compatibility": "warning-backed where validators allow it",
             "supported_host_packages": ["codex", "claude"],
@@ -674,9 +679,10 @@ def build_once(repo_root: Path, output_dir: Path, *, include_paths: bool) -> Dic
             "status": codex_check["status"],
             "package_status": codex_check["stdout"].get("status") if isinstance(codex_check["stdout"], dict) else None,
         },
-        "codex_artifact_validation": codex_artifact_validation,
-        "claude_artifact_validation": claude_artifact_validation,
-        "generic_artifact_validation": generic_artifact_validation,
+        "artifact_validations": validations,
+        "codex_artifact_validation": validations["codex_skill_package"],
+        "claude_artifact_validation": validations["claude_plugin_package"],
+        "generic_artifact_validation": validations["generic_markdown_pack"],
         "privacy_scan": {
             "status": privacy_scan["status"],
             "scanner_status": privacy_scan["stdout"].get("status") if isinstance(privacy_scan["stdout"], dict) else None,

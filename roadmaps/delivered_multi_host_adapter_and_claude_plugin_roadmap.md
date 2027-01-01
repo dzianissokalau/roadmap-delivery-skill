@@ -3,8 +3,10 @@
 Status: Completed
 Current phase: Complete
 Last updated: 2026-06-01
-Next action: Review the GitHub-fetchable final deep-review prompt; publication and promotion remain separate human-approved actions.
+Next action: Review the public delivery summary. Publication and promotion require separate approval.
 Blocked by: None.
+
+[Public delivery summary](../automation/multi-host-adapter-and-claude-plugin/publication_review.md)
 
 ## Purpose
 
@@ -23,7 +25,7 @@ roadmaps/delivered_framework_core_and_release_readiness_roadmap.md
 
 ## Automation Artifacts
 
-Phase-gated delivery artifacts for this roadmap live under:
+Local run records stay private under the following directory.
 
 ```text
 automation/multi-host-adapter-and-claude-plugin/
@@ -279,8 +281,8 @@ tests/test_adapter_codex.py
 
 ```bash
 python3 scripts/build_adapters.py --adapter codex --check
-PYTHONPATH=/private/tmp/autonomous-roadmap-delivery-pyyaml \
-  python3 /Users/dzianissokalau/.codex/skills/.system/skill-creator/scripts/quick_validate.py \
+PYTHONPATH="$TMPDIR/autonomous-roadmap-delivery-pyyaml" \
+  python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" \
   skill/roadmap-delivery-skill
 python3 -m unittest discover -s tests -v
 ```

@@ -31,6 +31,42 @@ class OnboardingWizardTests(unittest.TestCase):
         env["AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR"] = str(Path(tmp) / "home" / "automations")
         return env
 
+    def test_documented_strict_commands_in_empty_consumer(self):
+        import re
+        import shlex
+        from tests.fixtures.public_readiness.offline import init_repo, offline_env
+        for guide, section, end in (("onboarding-wizard", "## Target Commands", "## Safety Warnings"),
+                                    ("quickstart", "## Path 2:", "## First Run")):
+            with self.subTest(guide=guide), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                env = offline_env(base)
+                root = base / "consumer"
+                init_repo(root, env)
+                text = (REPO_ROOT / f"docs/{guide}.md").read_text().split(section)[1].split(end)[0]
+                commands = re.findall(r"^python3 -m roadmap_delivery\.cli [^\n]+", text.replace("\\\n", " "), re.M)
+                self.assertTrue(any("validate" in command and "--strict" in command for command in commands))
+                for command in commands:
+                    argv = shlex.split(command.replace("$PWD", str(root)))
+                    self.assertIn(argv[3], {"wizard", "scaffold", "inspect", "validate"})
+                    result = subprocess.run([sys.executable, *argv[1:]], cwd=root, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+                    self.assertFalse(json.loads(result.stdout).get("errors"))
+                self.assertFalse(any(Path(env["AUTONOMOUS_ROADMAP_AUTOMATIONS_DIR"]).iterdir()))
+
+    def test_v4_prompt_references_generated_files_only(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            report = json.loads(self.run_cli("wizard", "--repo-root", str(root), "--roadmap-slug", "local-probe",
+                                             "--write", "--json", env=self.env_for(tmp)).stdout)
+            prompt = report["preview"]["automation"]["prompt"]
+            self.assertNotIn("codex_phase_gated", prompt)
+            for line in prompt.splitlines():
+                for reference in re.findall(r"\x60(automation/.*?)\x60", line):
+                    if "when present" not in line and "phase_prerequisites" not in reference:
+                        self.assertTrue((root / reference).is_file(), reference)
+
     def test_wizard_dry_run_plans_repository_local_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo_root = Path(tmp) / "repo"
@@ -74,7 +110,7 @@ class OnboardingWizardTests(unittest.TestCase):
             root=Path(tmp)
             report=build_scaffold_plan(ScaffoldOptions(repo_root=root,roadmap_slug="fixture"))
             preview=report["preview"]["automation"]
-            self.assertIn("prompt-template version: 3",preview["prompt"])
+            self.assertIn("prompt-template version: 4",preview["prompt"])
             self.assertFalse(preview["runtime_contract"]["provenance"]["runner_verified"])
             apply_scaffold_plan(report)
             state=json.loads((root/"automation/fixture/delivery_state.json").read_text())
@@ -82,7 +118,7 @@ class OnboardingWizardTests(unittest.TestCase):
             self.assertIsNone(state["configured_automation_reasoning_effort"])
             self.assertIsNone(state["configured_execution_environment"])
             self.assertEqual(state["runtime_contract"]["provenance"]["source"],"local_generated")
-            self.assertEqual(state["runtime_contract"]["versions"]["prompt_template"],3)
+            self.assertEqual(state["runtime_contract"]["versions"]["prompt_template"],4)
             self.assertNotIn("migration_history",state)
 
     def test_wizard_write_mode_creates_immediately_valid_artifacts(self):
@@ -128,7 +164,7 @@ class OnboardingWizardTests(unittest.TestCase):
             self.assertTrue(report["readback"]["ran"])
             self.assertEqual(report["readback"]["validate"]["errors"], [])
             self.assertEqual(report["readback"]["inspect"]["errors"], [])
-            self.assertIn("missing_automation_config", report["readback"]["validate"]["warning_codes"])
+            self.assertNotIn("missing_automation_config", report["readback"]["validate"]["warning_codes"])
             self.assertFalse(report["live_automation"]["created"])
             self.assertTrue((repo_root / "roadmaps" / "not_started_pilot_roadmap_roadmap.md").is_file())
             self.assertTrue((automation_dir / "automation_guide.md").is_file())
@@ -142,6 +178,9 @@ class OnboardingWizardTests(unittest.TestCase):
             self.assertTrue(policy["pause_automation_on_stall"])
             self.assertEqual(model_policy["max_stalled_runs"], 2)
             self.assertEqual(state["max_stalled_runs"], 2)
+            self.assertEqual(state["runner_binding"], "manual")
+            self.assertIsNone(state["desired_runner_status"])
+            self.assertIsNone(state["configured_automation_status"])
 
             validate = self.run_cli(
                 "validate",
@@ -171,6 +210,28 @@ class OnboardingWizardTests(unittest.TestCase):
 
             self.assertEqual(validate_report["status"], "warning")
             self.assertEqual(validate_report["errors"], [])
+
+    def test_host_neutral_scope_contract_and_explicit_non_default_model(self):
+        for host in ("generic", "claude"):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "project"
+                root.mkdir()
+                args = ("wizard", "--repo-root", str(root), "--roadmap-slug", "two-words",
+                        "--host-target", host, "--write", "--json")
+                missing = self.run_cli(*args, env=self.env_for(tmp), allowed_returncodes=(1,))
+                self.assertEqual(json.loads(missing.stdout)["errors"][0]["code"], "missing_host_model")
+                self.assertFalse(list(root.iterdir()))
+                self.run_cli(*args, "--initial-model", "chosen", env=self.env_for(tmp))
+                directory = root / "automation/two_words"
+                roadmap = next((root / "roadmaps").glob("*.md")).read_text()
+                for section in ("Objective", "Inputs And Prerequisites", "Owned Files", "Implementation Steps",
+                                "Acceptance Criteria", "Required Verification", "Non-Goals", "Stop Conditions",
+                                "Recovery And Handoff"):
+                    self.assertIn("### " + section, roadmap)
+                for text in (roadmap, (directory / "automation_guide.md").read_text(),
+                             (directory / "delivery_log.md").read_text()):
+                    for token in ("<roadmap-file>", "<roadmap-slug>", "Codex automation:", "gpt-5.5"):
+                        self.assertNotIn(token, text)
 
     def test_wizard_delegated_mode_is_explicit_and_recorded(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -294,12 +355,55 @@ class OnboardingWizardTests(unittest.TestCase):
                 allowed_returncodes=(1,),
             )
             report = json.loads(proc.stdout)
-            readback_error_codes = {item["code"] for item in report["readback"]["validate"]["errors"]}
-
             self.assertEqual(report["status"], "error")
-            self.assertTrue(report["readback"]["ran"])
-            self.assertIn("wizard_readback_failed", {item["code"] for item in report["errors"]})
-            self.assertIn("missing_default_model", readback_error_codes)
+            self.assertFalse(report["readback"]["ran"])
+            self.assertIn("missing_default_model", {item["code"] for item in report["errors"]})
+            self.assertFalse((repo_root / "automation").exists())
+            self.assertFalse((repo_root / "roadmaps").exists())
+
+    def test_bad_operation_and_future_version_leave_no_partial_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            args = ("wizard", "--repo-root", str(root), "--roadmap-slug", "fixture", "--write", "--json")
+            proc = self.run_cli(*args, "--approval-mode", "custom", "--approval-operation", "run_verifiction=allow",
+                                env=self.env_for(tmp), allowed_returncodes=(1,))
+            self.assertIn("unknown_approval_operation", {e["code"] for e in json.loads(proc.stdout)["errors"]})
+            self.assertEqual(list(root.iterdir()), [])
+            existing = root / "automation/fixture/delivery_state.json"
+            existing.parent.mkdir(parents=True)
+            existing.write_text('{"schema_version": 99}')
+            proc = self.run_cli(*args, "--force", env=self.env_for(tmp), allowed_returncodes=(1,))
+            self.assertEqual(json.loads(proc.stdout)["errors"][0]["code"], "unsafe_existing_artifact")
+            self.assertEqual(existing.read_text(), '{"schema_version": 99}')
+            self.assertEqual(list(existing.parent.iterdir()), [existing])
+
+    def test_maximum_effort_requires_support_before_either_writer_runs(self):
+        for command in ("wizard", "scaffold"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "repo"
+                root.mkdir()
+                env = self.env_for(tmp)
+                meta = Path(tmp) / "capabilities.json"
+                args = [command, "--repo-root", str(root), "--roadmap-slug", "pilot", "--json",
+                        "--initial-model", "fixture", "--reasoning-effort", "max", "--capabilities-file", str(meta)]
+                if command == "wizard":
+                    args.append("--write")
+                for effort in ("high", "max"):
+                    meta.write_text(json.dumps({"trusted": True, "source": "offline test",
+                                               "models": {"fixture": {"reasoning_efforts": [effort]}}}))
+                    result = self.run_cli(*args, env=env, allowed_returncodes=(int(effort != "max"),))
+                    report = json.loads(result.stdout)
+                    if effort == "high":
+                        self.assertEqual(report["errors"][0]["code"], "configured_target_host_unsupported")
+                        self.assertEqual(list(root.iterdir()), [])
+                if command == "wizard":
+                    self.assertEqual(report["readback"]["validate"]["errors"], [])
+                validation = self.run_cli("validate", "--repo-root", str(root), "--roadmap-slug", "pilot",
+                                          "--capabilities-file", str(meta), "--json", env=env)
+                self.assertEqual(json.loads(validation.stdout)["errors"], [])
+                self.assertEqual(json.loads((root / "automation/pilot/delivery_state.json").read_text())
+                                 ["required_reasoning_effort"], "max")
 
 
 if __name__ == "__main__":

@@ -88,6 +88,13 @@ class RuntimeScenarioTests(unittest.TestCase):
                     project = base / f"project-{n}"
                     result = self.run_driver(skill, project, action="full")
                     self.assertEqual(result["state"]["status"], "completed")
+                    self.assertEqual(result["state"]["runner_binding"], "bound_scheduled")
+                    self.assertEqual(result["state"]["implementation_status"], "all_phases_accepted")
+                    self.assertEqual(result["state"]["current_phase"], "finalization")
+                    self.assertEqual(result["state"]["final_deep_review_status"], "prompt-prepared")
+                    self.assertEqual(result["state"]["pause_outcome"], "confirmed_by_host")
+                    self.assertTrue((project / result["state"]["final_deep_review_prompt_file"]).is_file())
+                    self.assertEqual(result["state"]["last_review"]["provenance"], "separate_agent")
                     self.assertEqual(result["state"]["run_count"], 1)
                     self.assertEqual(result["host"]["config"]["cwds"], [str(project)])
                     self.assertEqual(len(result["host"]["requests"]), 1)

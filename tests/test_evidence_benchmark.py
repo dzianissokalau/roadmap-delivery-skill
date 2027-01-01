@@ -43,11 +43,24 @@ class EvidenceBenchmarkTests(unittest.TestCase):
         ])
         self.assertEqual(report["summary"]["invalid_scenarios"], 4)
         self.assertEqual(report["summary"]["invalid_advancement_caught"], 4)
-        self.assertGreaterEqual(report["summary"]["invalid_advancement_caught_by_validation"], 1)
+        self.assertEqual(report["summary"]["invalid_advancement_caught_by_validation"], 4)
         self.assertEqual(report["summary"]["false_positive_warnings"], 0)
         self.assertTrue(report["summary"]["verification_reproducible"])
 
         scenarios = self.scenario_by_id(report)
+        for case, expected in (("missing_review_artifact", "review_artifact_missing"),
+                               ("stale_lifecycle_filename", "roadmap_lifecycle_filename_mismatch"),
+                               ("mismatched_automation_status", "automation_status_mismatch"),
+                               ("insufficient_verification_evidence", "verification_evidence_missing")):
+            self.assertEqual(scenarios[case]["validate"]["error_codes"], [expected])
+            self.assertNotEqual(scenarios[case]["inspect"]["status"], "ok")
+            self.assertEqual(scenarios[case]["inspect"]["expected_branch"], "codex/demo-roadmap-phase-1")
+            self.assertLess(scenarios[case]["scores"]["evidence_completeness"], 2)
+            self.assertTrue(scenarios[case]["validation_caught"])
+        for case, name in (("missing_review_artifact", "review_verdict_delivered"),
+                           ("stale_lifecycle_filename", "roadmap_lifecycle_consistent")):
+            checks = {item["id"]: item for item in scenarios[case]["evidence_checks"]}
+            self.assertFalse(checks[name]["passed"])
         self.assertEqual(scenarios["clean_delivery"]["validate"]["error_codes"], [])
         self.assertEqual(scenarios["clean_delivery"]["validate"]["warning_codes"], [])
         self.assertIn("review_artifact_missing", self.issue_codes(scenarios["missing_review_artifact"]))
@@ -60,6 +73,25 @@ class EvidenceBenchmarkTests(unittest.TestCase):
             "verification_evidence_missing",
             self.issue_codes(scenarios["insufficient_verification_evidence"]),
         )
+
+    def test_unrelated_validation_error_cannot_satisfy_any_control(self):
+        from unittest.mock import patch
+        from roadmap_delivery import validation
+        from roadmap_delivery.reports import build_evidence_benchmark
+
+        original = validation.validate
+
+        def unrelated(*args, **kwargs):
+            report = original(*args, **kwargs)
+            if report["errors"]:
+                report["errors"] = [{"code": "unrelated", "message": "Unrelated validation failure"}]
+            return report
+
+        with patch.object(validation, "validate", unrelated):
+            report = build_evidence_benchmark(REPO_ROOT)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["summary"]["invalid_advancement_caught_by_validation"], 0)
+        self.assertEqual(report["summary"]["invalid_advancement_caught"], 0)
 
     def test_benchmark_can_write_json_report_file(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -11,6 +11,9 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence
 
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
@@ -34,6 +37,7 @@ AVAILABLE_ADAPTERS = (*DEFAULT_ADAPTERS, "generic")
 MARKETPLACE_READINESS = {
     "codex": {
         "package_files": [
+            "LICENSE",
             "SKILL.md",
             "agents/openai.yaml",
             "references/phase-loop.md",
@@ -75,6 +79,7 @@ MARKETPLACE_READINESS = {
     },
     "claude": {
         "package_files": [
+            "LICENSE",
             ".claude-plugin/plugin.json",
             "README.md",
             "skills/roadmap-delivery-skill/SKILL.md",
@@ -277,7 +282,7 @@ def build_report(
 ) -> Dict[str, Any]:
     resource_files = [item for item in portable_runtime_files(repo_root, "src")
                       if "/_resources/" in item.output]
-    if write:
+    if write and output_root is None:
         write_output(repo_root, resource_files)
     resource_diffs = compare_output(repo_root / "src/roadmap_delivery/_resources", [
         type(item)(output=item.output.split("/_resources/", 1)[1], content=item.content, mode=item.mode)

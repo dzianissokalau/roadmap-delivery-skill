@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -17,8 +19,8 @@ from .approval import (
     validate_approval_policy,
 )
 from .control import decide_control
-from .paths import slug_forms
-from .policy import ALLOWED_REASONING_EFFORTS
+from .paths import slug_forms, state_candidates
+from .policy import ALLOWED_REASONING_EFFORTS, configured_host_support
 from .migrations import version_record, render_prompt
 
 
@@ -49,6 +51,8 @@ class ScaffoldOptions:
     max_stalled_runs: int = DEFAULT_MAX_STALLED_RUNS
     pause_on_completion: Optional[bool] = None
     pause_on_stall: Optional[bool] = None
+    project_id: Optional[str] = None
+    host_capabilities: Optional[Dict[str, Any]] = None
 
 
 def utc_now() -> str:
@@ -167,7 +171,7 @@ def _title_from_slug(slug: str) -> str:
     return slug.replace("_", "-").replace("-", " ").title()
 
 
-def validation_commands(repo_root: Path, roadmap_slug: str, automation_id: str) -> List[str]:
+def validation_commands(repo_root: Path, roadmap_slug: str, automation_id: Optional[str]) -> List[str]:
     package = Path(__file__).resolve().parent
     helper = package.parent.parent / "scripts/roadmap_delivery.py"
     if package.parent.name == "src":
@@ -180,7 +184,7 @@ def validation_commands(repo_root: Path, roadmap_slug: str, automation_id: str) 
         command + " validate",
         f"--repo-root {shlex.quote(str(repo_root))}",
         f"--roadmap-slug {shlex.quote(roadmap_slug)}",
-        f"--automation-id {shlex.quote(automation_id)}",
+        *([f"--automation-id {shlex.quote(automation_id)}"] if automation_id else []),
         "--strict",
         "--allow-warning missing_automation_config",
         "--allow-warning automation_model_unknown",
@@ -196,7 +200,7 @@ def validation_commands(repo_root: Path, roadmap_slug: str, automation_id: str) 
         command + " inspect",
         f"--repo-root {shlex.quote(str(repo_root))}",
         f"--roadmap-slug {shlex.quote(roadmap_slug)}",
-        f"--automation-id {shlex.quote(automation_id)}",
+        *([f"--automation-id {shlex.quote(automation_id)}"] if automation_id else []),
         "--json",
     ]
     return [" ".join(base), " ".join(inspect)]
@@ -214,6 +218,20 @@ def build_scaffold_plan(options: ScaffoldOptions, *, command: str = "scaffold") 
     automation_id = options.automation_id or options.roadmap_slug
     errors: List[Dict[str, str]] = []
     warnings: List[Dict[str, str]] = []
+    cadence = options.cadence.strip()
+    if not cadence or not options.execution_environment.strip():
+        errors.append({"code": "invalid_runner_intent", "message": "Cadence and environment cannot be empty."})
+    scheduled = cadence.lower() != "manual"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", options.roadmap_slug):
+        errors.append({"code": "invalid_roadmap_slug", "message": "Use a single slug of letters, numbers, hyphens or underscores."})
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", automation_id):
+        errors.append({"code": "invalid_automation_id", "message": "Use a single runner identifier."})
+    if options.host_target == "codex" and not options.initial_model.strip():
+        errors.append({"code": "missing_default_model", "message": "Specify a non-empty model."})
+    if options.host_target != "codex" and not options.initial_model.strip():
+        errors.append({"code": "missing_host_model", "message": "Specify --initial-model for the selected host."})
+    if options.project_id is not None and not options.project_id.strip():
+        errors.append({"code": "invalid_project_id", "message": "Project identity cannot be empty."})
     if options.reasoning_effort not in ALLOWED_REASONING_EFFORTS:
         errors.append(
             {
@@ -228,7 +246,14 @@ def build_scaffold_plan(options: ScaffoldOptions, *, command: str = "scaffold") 
                 "message": "max_stalled_runs must be a positive integer.",
             }
         )
+    capability = configured_host_support(options.initial_model, options.reasoning_effort, options.host_capabilities)
+    errors.extend(capability["errors"])
+    if capability["status"] == "unknown" and (options.host_capabilities is not None or options.reasoning_effort in {"max", "ultra"}):
+        errors.append({"code": "host_support_unverified",
+                       "message": "Supply trusted model and effort metadata with --capabilities-file."})
     automation_dir = repo_root / "automation" / slug_dir
+    if any(path.exists() and path.parent != automation_dir for path in state_candidates(repo_root, forms)):
+        errors.append({"code": "existing_state_layout", "message": "Resolve the existing project layout before setup."})
     roadmap_default = repo_root / "roadmaps" / f"not_started_{slug_dir}_roadmap.md"
     roadmap_path = _resolve_repo_child(repo_root, options.roadmap_path, roadmap_default, errors)
     approval_policy_path = automation_dir / "approval_policy.json"
@@ -256,6 +281,26 @@ def build_scaffold_plan(options: ScaffoldOptions, *, command: str = "scaffold") 
         _planned_item("directory", automation_dir / "alerts"),
         _planned_item("file", automation_dir / "alerts" / ".gitkeep"),
     ]
+    seen = set()
+    for item in planned_paths:
+        path = Path(item["path"])
+        if (path in seen or not path.resolve().is_relative_to(repo_root) or path.resolve() != path
+                or path.is_symlink() or (path.exists() and (item["kind"] == "directory") != path.is_dir())
+                or any(parent.exists() and not parent.is_dir() for parent in path.parents)):
+            errors.append({"code": "invalid_setup_path", "message": f"Unsafe or conflicting setup path {path}."})
+        seen.add(path)
+    # A force write is not a migration mechanism for newer state or policy.
+    for path in (automation_dir / "delivery_state.json", approval_policy_path, automation_dir / "phase_model_policy.json"):
+        if path.is_file() and not errors:
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                existing = None
+            if not isinstance(existing, dict) or existing.get("schema_version", 1) != 1:
+                errors.append({"code": "unsafe_existing_artifact",
+                               "message": f"Inspect and migrate {path.name} before setup."})
+    if roadmap_path.suffix.lower() != ".md" or roadmap_path.is_relative_to(automation_dir):
+        errors.append({"code": "invalid_roadmap_path", "message": "Choose a Markdown roadmap outside the automation records."})
     would_create = [item["path"] for item in planned_paths if not item["exists"]]
     automation_artifacts = [
         str(automation_dir / "approval_policy.json"),
@@ -275,6 +320,7 @@ def build_scaffold_plan(options: ScaffoldOptions, *, command: str = "scaffold") 
     report: Dict[str, Any] = {
         "cli_schema_version": 1,
         "command": command,
+        "host_support": capability["status"],
         "status": "ok",
         "repo_root": str(repo_root),
         "roadmap_title": options.roadmap_title or _title_from_slug(options.roadmap_slug),
@@ -299,7 +345,10 @@ def build_scaffold_plan(options: ScaffoldOptions, *, command: str = "scaffold") 
             "phase_overrides": model_policy["phases"],
             "policy": model_policy,
         },
-        "cadence": options.cadence,
+        "delivery_profile": "strict",
+        "runner_binding": "pending_setup" if scheduled else "manual",
+        "project_id": options.project_id,
+        "cadence": cadence,
         "execution_environment": options.execution_environment,
         "host_target": options.host_target,
         "planned_paths": planned_paths,
@@ -315,7 +364,7 @@ def build_scaffold_plan(options: ScaffoldOptions, *, command: str = "scaffold") 
         },
         "preview": {
             "automation": {
-                "prompt": render_prompt(slug_dir),
+                "prompt": render_prompt(slug_dir) if re.fullmatch(r"[A-Za-z0-9_-]+", slug_dir) else None,
                 "runtime_contract": version_record("local_generated_plan", runner_verified=False),
                 "id": automation_id,
                 "directory": str(automation_dir),
@@ -337,19 +386,24 @@ def build_scaffold_plan(options: ScaffoldOptions, *, command: str = "scaffold") 
             "activated": False,
             "reason": "Wizard scaffolding is repository-local; saved host automation is a separate explicit step.",
         },
-        "next_commands": validation_commands(repo_root, options.roadmap_slug, automation_id),
+        "next_commands": validation_commands(repo_root, options.roadmap_slug, None),
         "errors": errors,
         "warnings": warnings,
     }
+    # This preview checks execution readiness before there is any observed model.
     report["control_plan"] = decide_control(
         {"status": "not_started", "required_model": options.initial_model,
          "required_reasoning_effort": options.reasoning_effort,
+         **({"runner_binding": "pending_setup", "delivery_profile": "strict",
+             "automation": {"kind": "pending_setup", "id": automation_id}} if scheduled else {}),
          "max_stalled_runs": options.max_stalled_runs},
-        approval_policy, runner={"kind": "scheduled", "expected": {
+        approval_policy, runner={"kind": "scheduled" if scheduled else "manual", "expected": {
             "id": automation_id, "cwd": str(repo_root),
             "execution_environment": options.execution_environment},
             "observed": {}, "capabilities": {}},
     )
+    if not errors:
+        _proposed_files(report)
     report["status"] = status_from_findings(report)
     return report
 
@@ -381,7 +435,7 @@ def _roadmap_text(report: Dict[str, Any], timestamp: str) -> str:
             "Status: Not Started",
             f"Current phase: {report['initial_phase']}",
             f"Last updated: {timestamp[:10]}",
-            "Next action: Validate generated artifacts, then start Phase 0.",
+            "Next action: Validate the project and confirm the scope of the first phase.",
             "Blocked by: None",
             "",
             f"## {report['initial_phase']}",
@@ -390,17 +444,44 @@ def _roadmap_text(report: Dict[str, Any], timestamp: str) -> str:
             "",
             "Confirm scope and delivery boundaries.",
             "",
+            "### Inputs And Prerequisites",
+            "",
+            f"Read `automation/{report['roadmap_slug_dir']}/automation_guide.md` and the local policies.",
+            "",
             "### Owned Files",
             "",
             "```text",
-            "roadmaps/<roadmap-file>.md",
-            "automation/<roadmap-slug>/",
+            report["roadmap_path_relative"],
+            f"automation/{report['roadmap_slug_dir']}/",
             "```",
+            "",
+            "### Implementation Steps",
+            "",
+            "Check the intended phase, files and verification commands with the project owner.",
+            "Record the agreed scope, validation output and review in the delivery records.",
             "",
             "### Acceptance Criteria",
             "",
             "- Generated automation artifacts validate before delivery starts.",
             "- Live host automation remains a separate explicit setup step.",
+            "",
+            "### Required Verification",
+            "",
+            "```bash",
+            *report["next_commands"],
+            "```",
+            "",
+            "### Non-Goals",
+            "",
+            "Keep implementation work and scheduler changes outside this phase.",
+            "",
+            "### Stop Conditions",
+            "",
+            "Stop if ownership is unclear, validation fails or the runner identity conflicts.",
+            "",
+            "### Recovery And Handoff",
+            "",
+            "Preserve existing files, record the cause and repeat verification after repair.",
             "",
         ]
     )
@@ -416,9 +497,10 @@ def _automation_guide_text(report: Dict[str, Any]) -> str:
             f"Roadmap slug: `{report['roadmap_slug']}`",
             f"State file: `automation/{report['roadmap_slug_dir']}/delivery_state.json`",
             f"Delivery log: `automation/{report['roadmap_slug_dir']}/delivery_log.md`",
+            f"Review state: `automation/{report['roadmap_slug_dir']}/review_fix_state.json`",
             f"Review directory: `automation/{report['roadmap_slug_dir']}/reviews`",
             f"Approval policy: `automation/{report['roadmap_slug_dir']}/approval_policy.json`",
-            f"Codex automation: `{report['automation_id']}`",
+            f"Runner identifier: `{report['automation_id']}`",
             f"Cadence: {report['cadence']}",
             f"Model: `{report['model_policy']['default_model']}`",
             f"Reasoning effort: `{report['model_policy']['default_reasoning_effort']}`",
@@ -427,9 +509,9 @@ def _automation_guide_text(report: Dict[str, Any]) -> str:
             "",
             "## Setup Boundary",
             "",
-            "These files are repository-local starter artifacts. Creating, editing,",
-            "or activating a saved Codex or Claude automation is a separate explicit",
-            "operator step.",
+            "These files are local to this project. The operator controls the scheduler.",
+            ("Use `bind-runner` with authoritative scheduler readback before scheduled delivery."
+             if report["runner_binding"] == "pending_setup" else "Manual delivery needs no scheduler."),
             "",
             "## Next Commands",
             "",
@@ -442,11 +524,20 @@ def _automation_guide_text(report: Dict[str, Any]) -> str:
 
 
 def _delivery_state(report: Dict[str, Any], timestamp: str) -> Dict[str, Any]:
+    pending = report["runner_binding"] == "pending_setup"
+    # The original manual scaffold API leaves the choice of runner to its caller.
+    # The wizard and all cadence requests record an explicit, durable choice.
+    explicit = pending or report["command"] == "wizard"
     approval_policy = report["approval_policy"]["policy"]
     approval_path = f"automation/{report['roadmap_slug_dir']}/approval_policy.json"
     return {
         "schema_version": 1,
         "runtime_contract": version_record("local_generated", runner_verified=False),
+        "delivery_profile": report["delivery_profile"],
+        **({"runner_binding": report["runner_binding"]} if explicit else {}),
+        "desired_runner_status": "ACTIVE" if pending else None,
+        "observed_host_status": {"status": "unknown", "source": None, "observed_at": None,
+                                 "revision": None, "authoritative": False},
         "roadmap": report["roadmap_path_relative"],
         "roadmap_slug": report["roadmap_slug"],
         "current_phase": report["initial_phase"],
@@ -475,12 +566,16 @@ def _delivery_state(report: Dict[str, Any], timestamp: str) -> Dict[str, Any]:
         "required_reasoning_effort": report["model_policy"]["default_reasoning_effort"],
         "configured_automation_model": None,
         "configured_automation_reasoning_effort": None,
-        "configured_automation_status": "PLANNED",
+        "configured_automation_status": None if explicit else "PLANNED",
         "configured_execution_environment": None,
         "automation": {
             "id": report["automation_id"],
-            "kind": "manual",
-            "status": "PLANNED",
+            "kind": "pending_setup" if pending else "manual",
+            "cadence": report["cadence"],
+            "status": None if explicit else "PLANNED",
+            **({"cwd": report["repo_root"], "project_id": report["project_id"],
+                "prompt_sha256": hashlib.sha256(report["preview"]["automation"]["prompt"].encode()).hexdigest()}
+               if pending else {}),
             "execution_environment": report["execution_environment"],
             "prompt_roadmap": f"state:automation/{report['roadmap_slug_dir']}/delivery_state.json",
             "prompt_artifact_dir": f"automation/{report['roadmap_slug_dir']}",
@@ -521,9 +616,10 @@ def _delivery_log_text(report: Dict[str, Any]) -> str:
             "Status: Draft",
             f"Roadmap: `{report['roadmap_path_relative']}`",
             f"State file: `automation/{report['roadmap_slug_dir']}/delivery_state.json`",
+            f"Review state: `automation/{report['roadmap_slug_dir']}/review_fix_state.json`",
             f"Review directory: `automation/{report['roadmap_slug_dir']}/reviews`",
             f"Approval policy: `automation/{report['roadmap_slug_dir']}/approval_policy.json`",
-            f"Codex automation: `{report['automation_id']}`",
+            f"Runner identifier: `{report['automation_id']}`",
             f"Cadence: {report['cadence']}",
             f"Model: `{report['model_policy']['default_model']}`",
             f"Reasoning effort: `{report['model_policy']['default_reasoning_effort']}`",
@@ -559,10 +655,48 @@ def _review_fix_state(report: Dict[str, Any], timestamp: str) -> Dict[str, Any]:
     }
 
 
-def apply_scaffold_plan(report: Dict[str, Any]) -> None:
+def _proposed_files(report: Dict[str, Any]) -> Dict[Path, str]:
+    """Render and validate the exact payload before even creating directories."""
+    from .validation import apply_schema_errors, load_schema, parse_roadmap_header, validate_lifecycle_filename
+
     timestamp = utc_now()
+    root = Path(report["repo_root"])
+    directory = Path(report["automation_dir"])
+    roadmap = _roadmap_text(report, timestamp)
+    state = _delivery_state(report, timestamp)
+    review = _review_fix_state(report, timestamp)
+    errors = report["errors"]
+    for item in validate_approval_policy(report["approval_policy"]["policy"]):
+        if item not in errors:
+            errors.append(item)
+    header = parse_roadmap_header(roadmap)
+    validate_lifecycle_filename(Path(report["roadmap_path"]), header, False, errors, report["warnings"])
+    if (header.get("current phase") != state["current_phase"]
+            or any(state[key] != review[key] for key in ("roadmap", "roadmap_slug", "current_phase", "status", "review_iterations"))):
+        errors.append({"code": "setup_pointer_mismatch", "message": "Roadmap, delivery and review pointers must agree."})
+    files = {
+        Path(report["roadmap_path"]): roadmap,
+        directory / "automation_guide.md": _automation_guide_text(report),
+        directory / "delivery_log.md": _delivery_log_text(report),
+        directory / "review_fix_log.md": f"# {report['roadmap_title']} Review/Fix Log\n",
+        directory / "automation_run_log.jsonl": "",
+    }
+    for name, value in (("delivery_state", state), ("approval_policy", report["approval_policy"]["policy"]),
+                        ("phase_model_policy", report["model_policy"]["policy"]), ("review_fix_state", review)):
+        path = directory / f"{name}.json"
+        if name != "review_fix_state":
+            schema, _ = load_schema(root, name, errors, report["warnings"])
+            apply_schema_errors(name, value, schema, path, errors)
+        files[path] = json.dumps(value, indent=2) + "\n"
+    return files
+
+
+def apply_scaffold_plan(report: Dict[str, Any]) -> None:
+    files = _proposed_files(report)
+    if report["errors"]:
+        report["status"] = "error"
+        return
     automation_dir = Path(str(report["automation_dir"]))
-    roadmap_path = Path(str(report["roadmap_path"]))
     created: List[str] = []
     updated: List[str] = []
     overwrite = bool(report.get("force"))
@@ -570,45 +704,8 @@ def apply_scaffold_plan(report: Dict[str, Any]) -> None:
         if not directory.exists():
             directory.mkdir(parents=True, exist_ok=True)
             created.append(str(directory))
-    _write_text(roadmap_path, _roadmap_text(report, timestamp), created, updated, overwrite=overwrite)
-    _write_text(automation_dir / "automation_guide.md", _automation_guide_text(report), created, updated, overwrite=overwrite)
-    _write_text(
-        automation_dir / "approval_policy.json",
-        json.dumps(report["approval_policy"]["policy"], indent=2, sort_keys=False) + "\n",
-        created,
-        updated,
-        overwrite=overwrite,
-    )
-    _write_text(
-        automation_dir / "delivery_state.json",
-        json.dumps(_delivery_state(report, timestamp), indent=2, sort_keys=False) + "\n",
-        created,
-        updated,
-        overwrite=overwrite,
-    )
-    _write_text(automation_dir / "delivery_log.md", _delivery_log_text(report), created, updated, overwrite=overwrite)
-    _write_text(
-        automation_dir / "review_fix_state.json",
-        json.dumps(_review_fix_state(report, timestamp), indent=2, sort_keys=False) + "\n",
-        created,
-        updated,
-        overwrite=overwrite,
-    )
-    _write_text(
-        automation_dir / "review_fix_log.md",
-        f"# {report['roadmap_title']} Review/Fix Log\n",
-        created,
-        updated,
-        overwrite=overwrite,
-    )
-    _write_text(
-        automation_dir / "phase_model_policy.json",
-        json.dumps(report["model_policy"]["policy"], indent=2, sort_keys=False) + "\n",
-        created,
-        updated,
-        overwrite=overwrite,
-    )
-    _write_text(automation_dir / "automation_run_log.jsonl", "", created, updated, overwrite=overwrite)
+    for path, content in files.items():
+        _write_text(path, content, created, updated, overwrite=overwrite)
     _touch_if_missing(automation_dir / "reviews" / ".gitkeep", created)
     _touch_if_missing(automation_dir / "alerts" / ".gitkeep", created)
     report["created"] = created

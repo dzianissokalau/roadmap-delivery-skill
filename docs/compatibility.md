@@ -4,13 +4,22 @@ This document records the support boundary for the framework core, generated
 Codex skill package, generated Claude plugin package, and future-adapter
 planning surface.
 
-## 0.3.0 Runtime Boundary
+## 0.4.0 Runtime Boundary
 
-Portable execution requires Python 3.12 (`>=3.12,<3.13`) and cooperative POSIX
-directory locks. There is no verified Windows support or claim for another
-Python minor version. No specific live Codex/Claude app version is certified by
-offline tests. Package loading, scheduler updates and independent agent actions
-require separate host-version and receipt evidence.
+The installer and runtime accept Python 3.11 through 3.14 (`>=3.11,<3.15`).
+The following evidence covers isolated installs, CLI, examples and local hook
+execution. Only the named pair is qualified for this candidate.
+
+| Platform | 3.11 | 3.12 | 3.13 | 3.14 |
+|---|---|---|---|---|
+| macOS arm64 | Unverified | CPython 3.12.16 only | Unverified | Unverified |
+| Linux | Unverified | Unverified | Unverified | Unverified |
+
+Other architectures and patch levels are unverified. A configured CI job
+alone provides no qualification evidence. Runtime writes require cooperative
+POSIX directory locks. Windows-style paths are recognized in prompts only.
+No native Windows or live Codex or Claude version is certified. Scheduler
+updates and independent agent actions need separate host evidence.
 
 Codex/Claude packages include the runtime, canonical schemas, version metadata
 and an integrity manifest. Helpers resolve resources from their installed
@@ -19,7 +28,7 @@ An offline CLI source build additionally needs local setuptools>=68 and wheel.
 The old Python 3.9+ support declaration is retired; migrate the interpreter and
 replace the whole package before running updated helpers.
 
-Prompt template 3, policy contract 2 and semantic progress evidence 1 are separate
+Prompt template 4, policy contract 2 and semantic progress evidence 1 are separate
 from artifact schema version 1. Legacy run counts are preserved, old signatures
 are diagnostics, and consumed events cannot count again. Migration accepts only
 known exact generated prompts with scoped authority and actual adapter readback.
@@ -108,7 +117,7 @@ Host parity limits must remain beside marketplace-preparation guidance:
   helper scripts, validation, and optional live binary smoke checks.
 - Claude support is the generated local plugin package plus manifest checks,
   packaged skill/reviewer/hooks, validation, and optional live binary smoke
-  checks. Automatic hooks require `python3.12` on Claude's PATH; fail-closed
+  checks. Automatic hooks use a POSIX launcher and a compatible Python on PATH. The fail-closed
   PreToolUse/UserPromptSubmit launch handling requires Claude Code v2.1.295+.
   Stop-hook launch failures do not have the same guarantee. See
   [installation prerequisites](installing-claude.md#portable-runtime-and-python-migration).
@@ -153,15 +162,19 @@ the same surfaces as Codex.
 
 The generated Claude plugin now includes `hooks/hooks.json` plus a small
 command helper that reinforces the roadmap delivery contract where Claude Code
-plugin hooks support it:
+plugin hooks support it. The launcher searches PATH. The helper looks for
+`automation/*/delivery_state.json` or the legacy `roadmaps/automation/`
+layout from the working directory up to the nearest Git boundary. Without
+a delivery project, the hooks exit silently. Inside a delivery project the
+following rules apply.
 
 - `PreToolUse` on `Bash` asks for confirmation before destructive git commands,
   broad git staging, publication commands, branch promotion, and package
   upload commands.
 - `UserPromptSubmit` injects Blocked Remediation Mode context when a matching
   repository delivery state is blocked.
-- `UserPromptSubmit` blocks matching phase-delivery prompts when the delivery
-  state is completed, `completed_pending_pause`, or `all_phases_complete`.
+- `UserPromptSubmit` supplies hard-stop context on completion or stall.
+  It leaves terminal reconciliation available for the alert and safety pause.
 - `UserPromptSubmit` injects a privacy/release reminder when the user prompt
   asks for publication, promotion, package, or release work.
 - `Stop` blocks a delivered-phase claim that lacks verification evidence and a

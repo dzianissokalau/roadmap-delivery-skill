@@ -26,9 +26,17 @@
       "source": "operation"
     },
     "readback_status": "PAUSED",
-    "paused_at": "2026-06-01T00:00:00Z"
+    "paused_at": "2026-06-01T00:00:00Z",
+    "evidence_kind": "simulated"
   },
   "final_deep_review_prompt_prepared": true,
   "final_deep_review_prompt_file": "automation/example-autonomy-roadmap/final_deep_review_prompt.md",
-  "final_deep_review_status": "prompt-prepared"
+  "final_deep_review_status": "prompt-prepared",
+  "review_iterations": 1,
+  "max_review_iterations": 3,
+  "blocked_reason": null,
+  "run_count": 4,
+  "stalled_run_count": 0,
+  "max_stalled_runs": 2,
+  "updated_at": "2026-06-01T00:00:00Z"
 }

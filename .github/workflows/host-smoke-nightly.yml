@@ -1,5 +1,7 @@
 name: Host Smoke Nightly
 
+# Only trusted dispatchers should opt in to launching a host installed on the runner.
+# The workflow token can read repository contents only.
 on:
   workflow_dispatch:
     inputs:
@@ -14,14 +16,16 @@ on:
         type: boolean
         default: false
       codex_binary:
-        description: Codex binary name or path for the optional live check.
+        description: Installed codex command for the optional live check.
         required: false
-        type: string
+        type: choice
+        options: [codex]
         default: codex
       claude_binary:
-        description: Claude binary name or path for the optional live check.
+        description: Installed claude command for the optional live check.
         required: false
-        type: string
+        type: choice
+        options: [claude]
         default: claude
 
 permissions:
@@ -33,11 +37,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Validate host executable choices
+        shell: bash
+        env:
+          CODEX_BINARY: ${{ inputs.codex_binary }}
+          CLAUDE_BINARY: ${{ inputs.claude_binary }}
+        run: |
+          if [[ "$CODEX_BINARY" != codex || "$CLAUDE_BINARY" != claude ]]; then
+            echo "Only the installed codex and claude commands are supported." >&2
+            exit 2
+          fi
+
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python@v5.6.0
         with:
           python-version: '3.12'
 
@@ -49,13 +66,15 @@ jobs:
 
       - name: Run Codex host smoke
         if: ${{ inputs.run_codex }}
+        env:
+          CODEX_BINARY: ${{ inputs.codex_binary }}
         shell: bash
         run: |
           set +e
           python3 scripts/host_smoke.py \
             --host codex \
             --isolated-home \
-            --codex-binary "${{ inputs.codex_binary }}" \
+            --codex-binary "$CODEX_BINARY" \
             --json > host-smoke-reports/codex.json
           status=$?
           set -e
@@ -64,13 +83,15 @@ jobs:
 
       - name: Run Claude host smoke
         if: ${{ inputs.run_claude }}
+        env:
+          CLAUDE_BINARY: ${{ inputs.claude_binary }}
         shell: bash
         run: |
           set +e
           python3 scripts/host_smoke.py \
             --host claude \
             --isolated-home \
-            --claude-binary "${{ inputs.claude_binary }}" \
+            --claude-binary "$CLAUDE_BINARY" \
             --json > host-smoke-reports/claude.json
           status=$?
           set -e
@@ -100,7 +121,7 @@ jobs:
 
       - name: Upload host smoke reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact@v4.6.2
         with:
           name: host-smoke-reports
           path: host-smoke-reports/*

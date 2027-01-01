@@ -1,0 +1,11 @@
+{
+  "id": "fixture",
+  "target": {"type": "project", "project_id": "fixture-project"},
+  "execution_environment": "local",
+  "model": "fixture-model",
+  "reasoning_effort": "xhigh",
+  "status": "ACTIVE",
+  "updated_at": 1,
+  "rrule": "FREQ=HOURLY",
+  "notificationPolicy": "failed_runs_only"
+}

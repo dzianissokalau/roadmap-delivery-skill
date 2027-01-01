@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from importlib import metadata as importlib_metadata
 from pathlib import Path
 
 
@@ -19,11 +18,7 @@ def _read_version() -> str:
     version_path = package / "_resources/VERSION"
     if version_path.is_file():
         return version_path.read_text(encoding="utf-8").strip()
-    try:
-        return importlib_metadata.version("roadmap-delivery")
-    except importlib_metadata.PackageNotFoundError:
-        pass
-    return "0.0.0"
+    raise ValueError("Missing roadmap-delivery version resource. Reinstall the complete package.")
 
 
 __version__ = _read_version()

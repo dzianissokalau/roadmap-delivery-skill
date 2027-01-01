@@ -109,6 +109,7 @@ def adapter_metadata(repo_root: Path) -> AdapterMetadata:
         capability_file=CAPABILITY_FILE,
         output_committed=True,
         files=[
+            FileSpec(output="LICENSE", source="LICENSE", mode=0o644),
             FileSpec(output=".claude-plugin/plugin.json", template="plugin.json.template"),
             FileSpec(output="README.md", literal=README),
             FileSpec(
@@ -117,6 +118,7 @@ def adapter_metadata(repo_root: Path) -> AdapterMetadata:
             ),
             FileSpec(output="agents/reviewer.md", template="templates/agents/reviewer.md"),
             FileSpec(output="hooks/hooks.json", template="templates/hooks/hooks.json"),
+            FileSpec(output="hooks/scripts/launch.sh", template="templates/hooks/scripts/launch.sh", mode=0o755),
             FileSpec(
                 output="hooks/roadmap_delivery_safety.py",
                 template="templates/hooks/roadmap_delivery_safety.py",

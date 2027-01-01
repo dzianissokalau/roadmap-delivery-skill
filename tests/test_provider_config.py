@@ -16,7 +16,7 @@ from roadmap_delivery.validation import validate_json_schema
 
 PROVIDER_CONFIG = REPO_ROOT / "config" / "providers.example.yaml"
 PROVIDER_SCHEMA = REPO_ROOT / "schemas" / "provider_config.schema.json"
-PHASE_POLICY = REPO_ROOT / "automation" / "multi-host-adapter-and-claude-plugin" / "phase_model_policy.json"
+PHASE_POLICY = REPO_ROOT / "tests/fixtures/public_readiness/phase_model_policy.json"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_adapters.py"
 CODEX_REFERENCE = REPO_ROOT / "skill" / "roadmap-delivery-skill" / "references" / "model-policy-and-stall-control.md"
 CLAUDE_REFERENCE = (
@@ -51,6 +51,8 @@ class ProviderConfigTests(unittest.TestCase):
     def test_required_roles_map_to_phase_model_policy_and_codex_runner_fields(self):
         config = self.load_example()
         phase_policy = json.loads(PHASE_POLICY.read_text(encoding="utf-8"))
+        schema = json.loads((REPO_ROOT / "schemas/phase_model_policy.schema.json").read_text())
+        self.assertEqual(validate_json_schema(phase_policy, schema), [])
         expected_roles = {"executor", "reviewer", "inspector", "finalizer", "repairer"}
 
         self.assertEqual(set(config["roles"]), expected_roles)

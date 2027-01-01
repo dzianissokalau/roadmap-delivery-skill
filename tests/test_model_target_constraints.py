@@ -378,7 +378,15 @@ class ConstraintEntrypointTests(unittest.TestCase):
             self.assertEqual(result['target']['reasoning_effort'], 'high')
             self.assertEqual(result['retarget']['status'], 'not_needed')
             self.assertTrue(result['retarget']['reasoning_downgrade_not_required'])
+            self.assertEqual(result["retarget"]["effective_reasoning_effort"], "xhigh")
             self.assertEqual(result['adaptive_action']['resolution']['host_support'], 'unknown')
+            p["adaptive_model_policy"]["caps"]["max_reasoning_effort"] = "high"
+            p["adaptive_model_policy"]["escalation"]["reasoning_effort"] = "high"
+            (f.state_dir / "phase_model_policy.json").write_text(json.dumps(p))
+            capped = self.source_plan(f, "Phase 1 - Fixture")
+            self.assertTrue(capped["retarget"]["reasoning_update_required"])
+            self.assertEqual(capped["retarget"]["effective_reasoning_effort"], "high")
+            self.assertFalse(capped["retarget"]["reasoning_downgrade_not_required"])
             p['adaptive_model_policy']['caps']['max_reasoning_effort'] = 'medium'
             (f.state_dir / 'phase_model_policy.json').write_text(json.dumps(p))
             result = self.run_plan(f, '--delivered-phase', 'Phase 1 - Fixture', allowed_returncodes=(1,))

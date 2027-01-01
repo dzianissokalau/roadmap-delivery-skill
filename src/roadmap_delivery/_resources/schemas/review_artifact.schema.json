@@ -60,6 +60,17 @@
         "needs-fix",
         "blocked"
       ]
+    },
+    "provenance": {
+      "enum": [
+        "self_review",
+        "separate_agent",
+        "fresh_context_dispatched",
+        "human_review",
+        "human_waiver",
+        "unknown",
+        null
+      ]
     }
   },
   "additionalProperties": true

@@ -1,23 +1,41 @@
-# Roadmap Automation Artifacts
+# Roadmap automation records
 
-This folder keeps low-level Codex delivery machinery separate from the
-human-facing strategy and roadmap documents in `../roadmaps/`.
+Start with the [delivery strategy](../roadmaps/automated-roadmap-delivery-strategy.md),
+the [automation template](codex_phase_gated_delivery_automation_template.md)
+and the [closeout checklist](roadmap_closeout_checklist.md). To try validation
+in a fresh checkout, use the [demo](../examples/demo-roadmap/README.md).
 
-Use `../roadmaps/` for human-facing documents:
+For a small documentation or code change, follow the
+[contributor guide](../CONTRIBUTING.md). The tests create their own fixtures.
+You can leave this directory alone and run them without a scheduler or account.
 
-- `../roadmaps/automated-roadmap-delivery-strategy.md`
-- `../roadmaps/delivered_autonomous-roadmap-delivery-skill-phased-roadmap.md`
-- `../roadmaps/delivered_framework_core_and_release_readiness_roadmap.md`
-- `../roadmaps/delivered_multi_host_adapter_and_claude_plugin_roadmap.md`
-- `../roadmaps/delivered_autonomous_operation_modes_and_adaptive_control_roadmap.md`
-- `../roadmaps/delivered_release_install_and_distribution_trust_roadmap.md`
-- `../roadmaps/delivered_onboarding_wizard_and_proof_demos_roadmap.md`
-- `../roadmaps/in_progress_host_validation_and_github_action_companion_roadmap.md`
+## Historical deliveries
 
-Use this folder for automation templates, state, logs, review outputs, and
-closeout checklists.
+Each project below keeps a public summary and its own ignore rules. Its raw
+state, reviews, logs and alerts stay local. A completed roadmap does not by
+itself verify a live scheduler pause or authorize a release.
 
-## Layout
+| Roadmap | Public record |
+|---|---|
+| [Autonomous Roadmap Delivery Skill](../roadmaps/delivered_autonomous-roadmap-delivery-skill-phased-roadmap.md) | [Summary](autonomous-roadmap-delivery-skill/publication_review.md) |
+| [Phase Model Policy and Stall Control](../roadmaps/delivered_phase_model_policy_and_stall_control_roadmap.md) | [Summary](phase-model-policy-and-stall-control/publication_review.md) |
+| [Framework Core and Release Readiness](../roadmaps/delivered_framework_core_and_release_readiness_roadmap.md) | [Summary](framework-core-and-release-readiness/publication_review.md) |
+| [Multi-Host Adapter and Claude Plugin](../roadmaps/delivered_multi_host_adapter_and_claude_plugin_roadmap.md) | [Summary](multi-host-adapter-and-claude-plugin/publication_review.md) |
+| [Autonomous Operation Modes and Adaptive Control](../roadmaps/delivered_autonomous_operation_modes_and_adaptive_control_roadmap.md) | [Summary](autonomous-operation-modes-and-adaptive-control/publication_review.md) |
+| [Onboarding Wizard and Proof Demos](../roadmaps/delivered_onboarding_wizard_and_proof_demos_roadmap.md) | [Summary](onboarding-wizard-and-proof-demos/publication_review.md) |
+| [Release, Install and Distribution Trust](../roadmaps/delivered_release_install_and_distribution_trust_roadmap.md) | [Summary](release-install-and-distribution-trust/publication_review.md) |
+| [Host Validation and GitHub Action Companion](../roadmaps/delivered_host_validation_and_github_action_companion_roadmap.md) | [Summary](host-validation-and-github-action-companion/publication_review.md) |
+| [Runtime Reliability and Portable Installation](../roadmaps/delivered_runtime_reliability_and_portable_installation_roadmap.md) | [Summary with pending scheduler confirmation](runtime-reliability-and-portable-installation/publication_review.md) |
+
+Earlier Git revisions still contain historical records. Before integrating a
+change that stops tracking them, back up any copies you need in other checkouts.
+Git can remove previously tracked copies during an update.
+
+## Local layout
+
+New projects choose their own tracking rules. Each roadmap has a separate
+directory. Keep operator identities, machine paths, private prompts and raw
+receipts out of public commits.
 
 ```text
 automation/
@@ -40,37 +58,6 @@ automation/
 
 Do not place delivery state, automation logs, or review iteration files directly
 in the project root or `../roadmaps/`.
-
-## Configured Roadmaps
-
-| Roadmap | Status | Phase | Automation | State |
-|---|---|---|---|---|
-| `../roadmaps/delivered_autonomous-roadmap-delivery-skill-phased-roadmap.md` | Delivered | Complete | `autonomous-roadmap-delivery-skill` hourly, PAUSED | `autonomous-roadmap-delivery-skill/delivery_state.json` |
-| `../roadmaps/delivered_phase_model_policy_and_stall_control_roadmap.md` | Delivered | Complete | `phase-model-policy-and-stall-control` hourly, PAUSED | `phase-model-policy-and-stall-control/delivery_state.json` |
-| `../roadmaps/delivered_framework_core_and_release_readiness_roadmap.md` | Completed | Complete | `framework-core-and-release-readiness` hourly, PAUSED | `framework-core-and-release-readiness/delivery_state.json` |
-| `../roadmaps/delivered_multi_host_adapter_and_claude_plugin_roadmap.md` | Completed | Complete | `multi-host-adapter-and-claude-plugin` hourly, PAUSED | `multi-host-adapter-and-claude-plugin/delivery_state.json` |
-| `../roadmaps/delivered_autonomous_operation_modes_and_adaptive_control_roadmap.md` | Completed | Complete | `autonomous-operation-modes-and-adaptive-control` hourly, PAUSED | `autonomous-operation-modes-and-adaptive-control/delivery_state.json` |
-| `../roadmaps/delivered_onboarding_wizard_and_proof_demos_roadmap.md` | Completed | Complete | `onboarding-wizard-and-proof-demos` hourly, PAUSED | `onboarding-wizard-and-proof-demos/delivery_state.json` |
-| `../roadmaps/delivered_release_install_and_distribution_trust_roadmap.md` | Completed | Complete | `release-install-and-distribution-trust` hourly, PAUSED | `release-install-and-distribution-trust/delivery_state.json` |
-| `../roadmaps/in_progress_host_validation_and_github_action_companion_roadmap.md` | In Progress | Phase 1 | `host-validation-and-github-action-companion` hourly, ACTIVE | `host-validation-and-github-action-companion/delivery_state.json` |
-
-## New Delivery Automation
-
-| Roadmap | Current phase | Handoff | Saved automation |
-|---|---|---|---|
-| [Runtime Reliability And Portable Installation](../roadmaps/delivered_runtime_reliability_and_portable_installation_roadmap.md) | finalization | [Guide](runtime-reliability-and-portable-installation/automation_guide.md) | Hourly; saved PAUSED; authoritative readback pending |
-
-The roadmap has an active model policy and verified saved-runner settings.
-See its setup readiness report for reviewed preflight findings. Creating and
-activating the runner does not itself deliver a phase.
-
-## Release Trust Roadmap Notes
-
-`release-install-and-distribution-trust` is configured for phase-gated local
-delivery. It may prepare release readiness evidence and repository-local docs,
-but publishing tags, GitHub Releases, package registry uploads, marketplace
-submissions, branch pushes, repository setting changes, credential use, and
-installed-skill sync remain explicit human-approved operations.
 
 ## Migration Notes
 

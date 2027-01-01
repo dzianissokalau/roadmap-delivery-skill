@@ -1,5 +1,5 @@
 name: Roadmap Delivery Validate
-description: Offline roadmap delivery validation and review-evidence checks.
+description: Offline Python 3.12 validation. Remote uses certification is pending Roadmap E1.
 
 inputs:
   repo-root:
@@ -15,11 +15,11 @@ inputs:
     required: false
     default: ""
   roadmap-path:
-    description: Explicit roadmap path retained as contract metadata.
+    description: Repository-local roadmap to validate.
     required: false
     default: ""
   automation-dir:
-    description: Explicit repository-local automation artifact directory.
+    description: Repository-local directory containing delivery_state.json.
     required: false
     default: ""
   strict:
@@ -31,13 +31,13 @@ inputs:
     required: false
     default: ""
   privacy-scan:
-    description: Run release privacy guardrails.
+    description: Run release privacy guardrails (auto only in the trusted framework checkout).
     required: false
-    default: "true"
+    default: "auto"
   adapter-check:
-    description: Run adapter drift checks.
+    description: Run adapter drift checks (auto only in the trusted framework checkout).
     required: false
-    default: "true"
+    default: "auto"
   release-check:
     description: Run local release reproducibility checks without publication.
     required: false
@@ -74,7 +74,7 @@ outputs:
     description: Number of validation errors reported by the CLI.
     value: ${{ steps.contract.outputs.errors-count }}
   review-evidence-status:
-    description: Review evidence result, present, missing, not-requested, or blocked.
+    description: Review evidence result, present, missing, not_due, not-requested, or blocked.
     value: ${{ steps.contract.outputs.review-evidence-status }}
   adapter-status:
     description: Adapter check result, passed, failed, or not-requested.
@@ -156,12 +156,16 @@ runs:
         if truthy "${INPUT_STRICT}"; then
           args+=("--strict")
         fi
-        if ! truthy "${INPUT_PRIVACY_SCAN}"; then
-          args+=("--no-privacy-scan")
-        fi
-        if ! truthy "${INPUT_ADAPTER_CHECK}"; then
-          args+=("--no-adapter-check")
-        fi
+        framework_check() {
+          case "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" in
+            auto|'') ;;
+            true|1|yes|on) args+=("--$1") ;;
+            false|0|no|off) args+=("--no-$1") ;;
+            *) echo "Expected auto, true or false for $1" >&2; exit 2 ;;
+          esac
+        }
+        framework_check privacy-scan "$INPUT_PRIVACY_SCAN"
+        framework_check adapter-check "$INPUT_ADAPTER_CHECK"
         if truthy "${INPUT_RELEASE_CHECK}"; then
           args+=("--release-check")
         fi
@@ -175,4 +179,12 @@ runs:
           args+=("--live-hosts" "${INPUT_LIVE_HOSTS}")
         fi
 
-        python3 -m roadmap_delivery.cli "${args[@]}"
+        # Keep the caller's working directory for relative inputs. Load only
+        # the Action distribution and Python's standard library.
+        source_root="$(cd "$GITHUB_ACTION_PATH/../../../src" && pwd -P)"
+        python3 -ISB -c '
+        import sys
+        sys.path.insert(0, sys.argv.pop(1))
+        from roadmap_delivery.cli import main
+        raise SystemExit(main())
+        ' "$source_root" "${args[@]}"

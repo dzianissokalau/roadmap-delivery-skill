@@ -26,8 +26,43 @@ REASONING_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "
 IDENTITY_FIELDS = ("id", "project_id", "cwd", "execution_environment")
 
 
+def runner_binding(state: Dict[str, Any]) -> Optional[str]:
+    """Resolve ownership without consulting the current caller or its files.
+
+    None is reserved for old inputs with no ownership information at all.
+    PLANNED/manual was emitted for both schedules and interactive use.
+    """
+    automation = state.get("automation") or {}
+    if not isinstance(automation, dict):
+        return "ambiguous"
+    kind = automation.get("kind")
+    identity = automation.get("id") or state.get("automation_id")
+    if state.get("automation_id") and state["automation_id"] != identity:
+        return "ambiguous"
+    if "runner_binding" in state:
+        binding = state["runner_binding"]
+        if binding == "manual" and kind in (None, "manual"):
+            return binding
+        if (binding in ("pending_setup", "bound_scheduled") and state.get("delivery_profile") == "strict"
+                and isinstance(identity, str) and identity.strip()
+                and kind == ("pending_setup" if binding == "pending_setup" else "cron")):
+            if binding == "bound_scheduled" and not all(automation.get(k) for k in IDENTITY_FIELDS):
+                return "ambiguous"
+            return binding
+        return "ambiguous"
+    status = automation.get("status") or state.get("configured_automation_status")
+    if kind == "manual" or state.get("execution_environment") == "manual":
+        if kind not in (None, "manual") or (status == "PLANNED" and automation.get("cadence") != "manual"):
+            return "ambiguous"
+        return "manual"
+    if identity and (kind in ("cron", "scheduled") or status in ("ACTIVE", "PAUSED")):
+        return "bound_scheduled"
+    return "ambiguous" if identity or kind else None
+
+
 def scope_complete(state: Dict[str, Any]) -> bool:
     return (state.get("all_phases_complete") is True
+            or state.get("implementation_status") == "all_phases_accepted"
             or str(state.get("status", "")).lower().replace("_", "-")
             in {"completed", "completed-pending-pause"})
 
@@ -73,6 +108,8 @@ def account_run_outcome(state: Dict[str, Any], evidence: Dict[str, Any]) -> Dict
         "progress_accounting": {**deepcopy(accounting), "consumed_events": consumed},
     }
     repairs = [item for item in accepted if item["kind"] == "blocker_resolved"]
+    if accepted and active.get("blocked_reason") and not repairs:
+        raise ValueError("Verify the original blocker before crediting phase work.")
     if repairs:
         changes["progress_accounting"]["blocker_context"] = None
         changes.update(blocked_reason=None, status="not_started", last_blocker_repair=repairs[-1])
@@ -182,9 +219,7 @@ def decide_control(
 
     if not all(isinstance(value, dict) for value in (state, evidence, runner)):
         return finish("phase_prerequisites", "block_phase_work", "invalid_input", "invalid_input")
-    if (event == "operator_resume" and evidence.get("verified_repair") is not None
-            and state.get("all_phases_complete") is not True
-            and str(state.get("status")).replace("_", "-") not in {"completed", "completed-pending-pause"}):
+    if event == "operator_resume" and evidence.get("verified_repair") is not None and not scope_complete(state):
         try:
             repair = account_verified_repair(state, evidence["verified_repair"])
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -192,8 +227,7 @@ def decide_control(
         if repair["progress_detected"]:
             plan["proposed_state_changes"] = repair["proposed_state_changes"]
             return finish("terminal_reconciliation", "reconcile_verified_repair", "reconcile", "verified_blocker_repair")
-    if (event in {"record_outcome", "recover_run"} and state.get("all_phases_complete") is not True
-            and str(state.get("status")).replace("_", "-") not in {"completed", "completed-pending-pause"}):
+    if event in {"record_outcome", "recover_run"} and not scope_complete(state):
         try:
             outcome = account_run_outcome(state, evidence.get("run_evidence", {}))
         except (ValueError, KeyError, TypeError):
@@ -207,7 +241,7 @@ def decide_control(
                              reason_code="semantic_progress" if outcome["progress_detected"] else "no_semantic_progress", exit_code=0)
         return follow_on
     status = str(state.get("status", "not_started")).lower().replace("_", "-")
-    complete = state.get("all_phases_complete") is True or status in {"completed", "completed-pending-pause"}
+    complete = scope_complete(state)
     stage = "terminal_reconciliation" if complete else "phase_prerequisites"
     if (not isinstance(state.get("status", "not_started"), str)
             or not isinstance(state.get("all_phases_complete", False), bool)
@@ -219,6 +253,15 @@ def decide_control(
     if not complete and (type(stalled_count) is not int or stalled_count < 0 or type(threshold) is not int or threshold < 1):
         return finish("terminal_reconciliation" if complete else "phase_prerequisites", "block_phase_work", "invalid_input", "invalid_counters")
     stalled = not complete and stalled_count >= threshold
+    binding = runner_binding(state)
+    if binding == "bound_scheduled":
+        # A caller-supplied expected identity cannot replace a saved binding.
+        automation = state.get("automation") or {}
+        expected = dict(runner.get("expected", {}))
+        expected.update({key: automation[key] for key in IDENTITY_FIELDS if automation.get(key)})
+        runner.update(kind="scheduled", expected=expected)
+    elif binding == "manual":
+        runner["kind"] = "manual"
     report = _policy_report(policy)
     pause_context = "completion" if complete else "stall"
     authority = approval_decision_for_pause_context(report, pause_context)
@@ -248,6 +291,8 @@ def decide_control(
             plan["authority"] = {"decision": "allowed", "source": manual["source"], "context": "manual"}
         if not valid_policy and not manual_authorized:
             return finish(stage, "record_policy_blocker", "invalid_input", "invalid_policy")
+        if binding in ("pending_setup", "ambiguous"):
+            return finish(stage, "resolve_binding", "pending", "runner_" + binding)
         if stalled and not complete and event == "operator_resume" and evidence.get("fresh_budget_authority"):
             budget = evidence["fresh_budget_authority"]
             if isinstance(budget, dict) and budget.get("authorized") is True and budget.get("source") and _identity_matches(runner):
@@ -271,6 +316,10 @@ def decide_control(
         if capabilities.get("readback") is not True:
             return finish(stage, "record_unsupported", "unsupported", "pause_capability_unavailable")
         if observed.get("status") == "PAUSED":
+            if (observed.get("evidence_kind") != "confirmed_by_host"
+                    or observed.get("scheduler_authoritative") is not True
+                    or not all(isinstance(observed.get(k), str) and observed[k].strip() for k in ("source", "revision"))):
+                return finish(stage, "record_pending", "pending", "pause_unconfirmed")
             if complete and final_gates:
                 plan["proposed_state_changes"]["status"] = "completed"
                 plan["completion_claim"] = True
@@ -279,7 +328,10 @@ def decide_control(
             return finish(stage, "record_unsupported", "unsupported", "pause_capability_unavailable")
         if observed.get("status") != "ACTIVE":
             return finish(stage, "record_pending", "pending", "pause_readback_unknown")
-        if evidence.get("pause_request_accepted") is True:
+        closeout = state.get("terminal_closeout") or {}
+        if (evidence.get("pause_request_accepted") is True
+                or isinstance(closeout, dict) and closeout.get("context") == pause_context
+                and (closeout.get("request") or closeout.get("effect_rejection"))):
             return finish(stage, "record_pending", "pending", "pause_unconfirmed")
         plan["required_effects"].append({
             "operation": "pause_status_only", "context": "manual" if manual_authorized else pause_context,
@@ -295,8 +347,14 @@ def decide_control(
     if not valid_policy:
         return finish("blocked_remediation" if status == "blocked" else "phase_prerequisites", "record_required_action" if status == "blocked" else "block_phase_work", "invalid_input", "invalid_policy")
 
+    if evidence.get("activation_pending"):
+        plan["required_action"] = evidence["activation_pending"]
+        return finish("intentional_activation", "resume_binding", "blocked", "activation_pending")
+    if binding in ("pending_setup", "ambiguous"):
+        return finish("phase_prerequisites", "resolve_binding", "blocked", "runner_" + binding)
+
     expected_status = state.get("configured_automation_status") or (state.get("automation") or {}).get("status")
-    if expected_status == "PAUSED" and observed.get("status") == "ACTIVE":
+    if expected_status in ("PAUSED", "PLANNED") and observed.get("status") == "ACTIVE":
         expected = runner.get("expected", {})
         guards = observed.get("prompt_guards", {})
         matching = bool(
@@ -342,10 +400,26 @@ def decide_control(
             return finish("phase_prerequisites", "block_phase_work", "invalid_input", "invalid_model_target")
         state["required_model"] = resolution["target"].get("model")
         state["required_reasoning_effort"] = resolution["target"].get("reasoning_effort")
+        cap = resolution.get("reasoning_cap")
+        if cap is not None and (cap not in REASONING_ORDER or
+                                observed.get("reasoning_effort") in REASONING_ORDER[REASONING_ORDER.index(cap) + 1:]):
+            return finish("phase_prerequisites", "block_phase_work", "blocked", "phase_model_mismatch")
     for key, default, minimum in (("review_iterations", 0, 0), ("max_review_iterations", 3, 1)):
         value = state.get(key, default)
         if type(value) is not int or value < minimum:
             return finish("phase_prerequisites", "block_phase_work", "invalid_input", "invalid_review_counters")
+    if binding == "bound_scheduled" and "runner_binding" in state:
+        if not observed.get("id"):
+            return finish("phase_prerequisites", "block_phase_work", "blocked", "runner_unavailable")
+        if not _identity_matches(runner):
+            return finish("phase_prerequisites", "block_phase_work", "blocked", "runner_identity_mismatch")
+        guards = observed.get("prompt_guards")
+        if not isinstance(guards, dict) or not all(guards.get(k) is True for k in ("state_first", "terminal", "blocked_remediation")):
+            return finish("phase_prerequisites", "block_phase_work", "blocked", "runner_prompt_mismatch")
+        if observed.get("status") == "PAUSED":
+            return finish("phase_prerequisites", "block_phase_work", "blocked", "runner_paused")
+    if binding == "manual" and not observed.get("model") and not evidence.get("prerequisites_passed"):
+        return finish("phase_prerequisites", "check_prerequisites", "reconcile", "phase_prerequisites_unverified")
     if not _model_matches(state, runner):
         return finish("phase_prerequisites", "block_phase_work", "blocked", "phase_model_mismatch")
     if runner and runner.get("kind") != "manual" and not _identity_matches(runner):
@@ -372,9 +446,15 @@ def decide_control(
         )
         if not passed:
             return finish("delivery_review", "review_current_phase", "blocked", "delivery_gate_incomplete")
+        if state.get("delivery_profile") and evidence.get("review_provenance_verified") is not True:
+            return finish("delivery_review", "review_current_phase", "blocked", "review_provenance_unverified")
         if event == "advance_phase":
             next_phase = evidence.get("next_numbered_phase")
             plan["proposed_state_changes"] = {"current_phase": next_phase or "finalization", "status": "not_started"}
+            if not next_phase:
+                plan["proposed_state_changes"].update(implementation_status="all_phases_accepted",
+                                                      status="completed_pending_pause")
+                plan["required_effects"] = [{"operation": "terminal_closeout", "context": "completion"}]
             return finish("next_phase_or_finalization", "plan_next_and_stop" if next_phase else "prepare_finalization", "ready", "delivered_review")
         return finish("delivery_review", "plan_advancement", "ready", "delivered_review")
     plan["extract_phase"] = True
