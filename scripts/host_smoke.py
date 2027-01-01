@@ -507,7 +507,7 @@ def run_codex(args: argparse.Namespace) -> Dict[str, Any]:
     checks.append(check("package_layout", "passed", "Generated Codex package layout contains required files."))
 
     with tempfile.TemporaryDirectory(prefix="roadmap-codex-smoke-") as tmp:
-        smoke_root = Path(tmp)
+        smoke_root = Path(tmp).resolve()
         try:
             codex_home, skill_target = prepare_codex_home(repo_root, smoke_root)
             env = codex_env(repo_root, smoke_root, codex_home)
@@ -582,7 +582,7 @@ def run_claude(args: argparse.Namespace) -> Dict[str, Any]:
     checks.append(check_claude_manifest(plugin_source, repo_root))
 
     with tempfile.TemporaryDirectory(prefix="roadmap-claude-smoke-") as tmp:
-        smoke_root = Path(tmp)
+        smoke_root = Path(tmp).resolve()
         try:
             plugin_root, skill_target = prepare_claude_plugin(repo_root, smoke_root)
             env = claude_env(smoke_root)

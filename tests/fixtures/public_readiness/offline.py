@@ -34,7 +34,7 @@ def init_repo(root, env, branch="main"):
 
 def demo_consumer(base):
     env = offline_env(base)
-    root = base / "consumer"
+    root = base.resolve() / "consumer"
     shutil.copytree(DEMO, root)
     init_repo(root, env, "codex/demo-roadmap-phase-1")
     sample = Path("automation-config") / DEMO_ID / "automation.toml"

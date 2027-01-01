@@ -37,7 +37,7 @@ class InstallSmokeTests(unittest.TestCase):
             raise AssertionError(proc.stderr or proc.stdout) from exc
 
     def copy_demo_repo(self, tmpdir):
-        demo_repo = Path(tmpdir) / "demo-roadmap"
+        demo_repo = Path(tmpdir).resolve() / "demo-roadmap"
         shutil.copytree(DEMO_ROOT, demo_repo)
         subprocess.run(
             ["git", "init", "-b", "codex/demo-roadmap-phase-1"],

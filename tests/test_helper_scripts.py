@@ -90,7 +90,7 @@ class DeliveryFixture:
         final_deep_review_status=None,
         final_deep_review_waiver_reason=None,
     ):
-        self.tmpdir = Path(tmpdir)
+        self.tmpdir = Path(tmpdir).resolve()
         self.repo_root = self.tmpdir / "repo"
         self.home = self.tmpdir / "home"
         self.slug = slug
