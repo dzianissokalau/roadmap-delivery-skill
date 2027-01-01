@@ -358,6 +358,13 @@ without touching a real saved Codex automation.
 
 ## CI And Release Checks
 
+CI and Release Check run when a pull request opens, reopens or receives
+new commits, and after each push to `main`. Pushing a feature branch alone
+does not start checks. Open a PR or use manual dispatch for hosted feedback.
+A newer PR run cancels older work only for that PR in the same workflow.
+The eight Python/platform checks and Build Release Artifact must pass on
+the up-to-date PR before merge. Release Check does not publish a release.
+
 GitHub Actions run repository-local checks only. The optional Codex skill
 validator runs only when `CODEX_QUICK_VALIDATE` points at an available
 `quick_validate.py` script, so CI does not require private Codex directories or
